@@ -6,22 +6,37 @@ using System.Text.Json.Nodes;
 
 namespace HistoricRosterPlugin.Ai;
 
-/// <summary>The AI services the program can use. Both speak the OpenAI chat-completions API.</summary>
-public enum AiProvider { OpenAI, DeepSeek }
+/// <summary>
+/// The AI services the program can use. OpenAI and DeepSeek speak the OpenAI chat-completions API;
+/// Anthropic (Claude) has its own Messages API, which <see cref="AiClient"/> also speaks.
+/// </summary>
+public enum AiProvider { OpenAI, DeepSeek, Anthropic }
 
 /// <summary>One provider's connection: key, model and address.</summary>
 public record AiEndpoint(AiProvider Provider, string ApiKey, string Model, string? BaseUrl = null)
 {
     public const string OpenAiDefaultUrl = "https://api.openai.com/v1";
     public const string DeepSeekDefaultUrl = "https://api.deepseek.com/v1";
+    public const string AnthropicDefaultUrl = "https://api.anthropic.com/v1";
     public const string OpenAiDefaultModel = "gpt-5-mini";
     public const string DeepSeekDefaultModel = "deepseek-chat";
+    public const string AnthropicDefaultModel = "claude-sonnet-5-5";
 
     public string Url => (string.IsNullOrWhiteSpace(BaseUrl)
-        ? Provider == AiProvider.OpenAI ? OpenAiDefaultUrl : DeepSeekDefaultUrl
+        ? Provider switch
+        {
+            AiProvider.OpenAI => OpenAiDefaultUrl,
+            AiProvider.DeepSeek => DeepSeekDefaultUrl,
+            _ => AnthropicDefaultUrl,
+        }
         : BaseUrl!).TrimEnd('/');
 
-    public string Name => Provider == AiProvider.OpenAI ? "OpenAI" : "DeepSeek";
+    public string Name => Provider switch
+    {
+        AiProvider.OpenAI => "OpenAI",
+        AiProvider.DeepSeek => "DeepSeek",
+        _ => "Anthropic",
+    };
     public bool Usable => !string.IsNullOrWhiteSpace(ApiKey) && !string.IsNullOrWhiteSpace(Model);
 }
 
@@ -67,8 +82,11 @@ public class AiClient
             var body = await resp.Content.ReadAsStringAsync(ct);
             if (!resp.IsSuccessStatusCode) throw new AiException($"{ep.Name}: {ErrorText(resp, body)}");
             var node = JsonNode.Parse(body);
-            return node?["choices"]?[0]?["message"]?["content"]?.GetValue<string>()
-                   ?? throw new AiException($"{ep.Name} returned no answer.");
+            var text = ep.Provider == AiProvider.Anthropic
+                ? string.Concat((node?["content"] as JsonArray ?? new JsonArray()).OfType<JsonObject>()
+                    .Where(b => b["type"]?.ToString() == "text").Select(b => b["text"]?.ToString()))
+                : node?["choices"]?[0]?["message"]?["content"]?.GetValue<string>();
+            return string.IsNullOrEmpty(text) ? throw new AiException($"{ep.Name} returned no answer.") : text;
         }, ct);
     }
 
@@ -120,8 +138,24 @@ public class AiClient
                     var data = line[5..].Trim();
                     if (data == "[DONE]") yield break;
                     string? piece = null;
-                    try { piece = JsonNode.Parse(data)?["choices"]?[0]?["delta"]?["content"]?.GetValue<string>(); }
+                    var stop = false;
+                    try
+                    {
+                        var node = JsonNode.Parse(data);
+                        if (ep.Provider == AiProvider.Anthropic)
+                        {
+                            // Anthropic's events: text arrives in content_block_delta; an error event ends the answer.
+                            switch (node?["type"]?.ToString())
+                            {
+                                case "content_block_delta": piece = node?["delta"]?["text"]?.ToString(); break;
+                                case "message_stop": stop = true; break;
+                                case "error": throw new AiException($"{ep.Name}: {node?["error"]?["message"]}");
+                            }
+                        }
+                        else piece = node?["choices"]?[0]?["delta"]?["content"]?.GetValue<string>();
+                    }
                     catch (JsonException) { /* keep-alive or partial line */ }
+                    if (stop) yield break;
                     if (!string.IsNullOrEmpty(piece)) yield return piece;
                 }
             }
@@ -178,7 +212,7 @@ public class AiClient
     public static async Task<List<string>> ListModelsAsync(AiEndpoint ep, CancellationToken ct = default)
     {
         using var req = new HttpRequestMessage(HttpMethod.Get, ep.Url + "/models");
-        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ep.ApiKey.Trim());
+        Authorize(req, ep);
         using var resp = await Http.SendAsync(req, ct);
         var body = await resp.Content.ReadAsStringAsync(ct);
         if (!resp.IsSuccessStatusCode) throw new AiException($"{ep.Name}: {ErrorText(resp, body)}");
@@ -192,7 +226,10 @@ public class AiClient
 
     // ------------------------------------------------------------------ helpers
 
-    public const string NotConfiguredText = "No AI service is set up. Add an OpenAI or DeepSeek API key in AI settings.";
+    public const string NotConfiguredText = "No AI service is set up. Add an OpenAI, DeepSeek or Anthropic API key in AI settings.";
+    public const string AnthropicVersion = "2023-06-01";
+    /// <summary>Anthropic needs a cap on the answer length; this is generous for the program's longest texts.</summary>
+    private const int AnthropicMaxTokens = 8192;
 
     private async Task<T> WithFallback<T>(Func<AiEndpoint, Task<T>> call, CancellationToken ct)
     {
@@ -215,8 +252,40 @@ public class AiClient
         throw new AiException(string.Join(" / ", errors));
     }
 
+    private static void Authorize(HttpRequestMessage req, AiEndpoint ep)
+    {
+        if (ep.Provider == AiProvider.Anthropic)
+        {
+            req.Headers.Add("x-api-key", ep.ApiKey.Trim());
+            req.Headers.Add("anthropic-version", AnthropicVersion);
+        }
+        else req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ep.ApiKey.Trim());
+    }
+
     private static HttpRequestMessage Request(AiEndpoint ep, IReadOnlyList<AiMessage> messages, bool stream, bool json)
     {
+        if (ep.Provider == AiProvider.Anthropic)
+        {
+            // Anthropic takes the system prompt as its own field and has no JSON mode: the prompts ask for JSON.
+            var system = string.Join("\n\n", messages.Where(m => m.Role == "system").Select(m => m.Content));
+            var turns = messages.Where(m => m.Role != "system")
+                .Select(m => (JsonNode)new JsonObject { ["role"] = m.Role, ["content"] = m.Content }).ToArray();
+            var anthropic = new JsonObject
+            {
+                ["model"] = ep.Model.Trim(),
+                ["max_tokens"] = AnthropicMaxTokens,
+                ["messages"] = new JsonArray(turns),
+                ["stream"] = stream,
+            };
+            if (system.Length > 0) anthropic["system"] = system;
+            var areq = new HttpRequestMessage(HttpMethod.Post, ep.Url + "/messages")
+            {
+                Content = new StringContent(anthropic.ToJsonString(), Encoding.UTF8, "application/json"),
+            };
+            Authorize(areq, ep);
+            return areq;
+        }
+
         var body = new JsonObject
         {
             ["model"] = ep.Model.Trim(),
@@ -230,7 +299,7 @@ public class AiClient
         {
             Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json"),
         };
-        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ep.ApiKey.Trim());
+        Authorize(req, ep);
         return req;
     }
 

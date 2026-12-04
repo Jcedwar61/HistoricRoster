@@ -4,8 +4,8 @@ using HistoricRosterPlugin.Ai;
 namespace HistoricRosterPlugin;
 
 /// <summary>
-/// RosterTool ai ...: the AI features (OpenAI / DeepSeek) on the command line. Uses the keys saved in the
-/// Historic Roster program's AI settings, or the OPENAI_API_KEY / DEEPSEEK_API_KEY environment variables.
+/// RosterTool ai ...: the AI features (OpenAI / DeepSeek / Anthropic) on the command line. Uses the keys saved in the
+/// Historic Roster program's AI settings, or the OPENAI_API_KEY / DEEPSEEK_API_KEY / ANTHROPIC_API_KEY environment variables.
 /// </summary>
 internal static class AiCommands
 {
@@ -17,7 +17,7 @@ internal static class AiCommands
           ai ask "<question>"                  Ask about the program, a race or motorsport history
           ai update-db                         Fill in the database's real F1 chassis names (OpenAI and DeepSeek
                                                both asked; only names they agree on are written)
-                    [--provider openai|deepseek]    use only that service (default: the order in AI settings)
+                    [--provider openai|deepseek|anthropic]    use only that service (default: the order in AI settings)
         """;
 
     public static async Task<int> Run(Cli cli, Func<Workspace> ws, Func<Workspace, string, Roster> find)
@@ -28,7 +28,7 @@ internal static class AiCommands
         var client = Client(settings, cli.Get("provider"));
         if (!client.Configured && sub != null)
         {
-            Console.WriteLine(AiClient.NotConfiguredText + " (Or set OPENAI_API_KEY / DEEPSEEK_API_KEY.)");
+            Console.WriteLine(AiClient.NotConfiguredText + " (Or set OPENAI_API_KEY, DEEPSEEK_API_KEY or ANTHROPIC_API_KEY.)");
             return 1;
         }
         var ai = new AiAssistant(client);
@@ -68,8 +68,9 @@ internal static class AiCommands
     private static async Task<int> UpdateDb(AiSettings s, Cli cli, Func<Workspace> wsf)
     {
         var provider = cli.Get("provider")?.ToLowerInvariant();
-        if (provider == "openai") s.DeepSeekKeyProtected = null;
-        if (provider == "deepseek") s.OpenAiKeyProtected = null;
+        if (provider == "openai") { s.DeepSeekKeyProtected = null; s.AnthropicKeyProtected = null; }
+        if (provider == "deepseek") { s.OpenAiKeyProtected = null; s.AnthropicKeyProtected = null; }
+        if (provider == "anthropic") { s.OpenAiKeyProtected = null; s.DeepSeekKeyProtected = null; }
         var ws = wsf();
         var path = ws.DatabasePath;
         var db = RosterDatabase.Load(path);
@@ -91,6 +92,7 @@ internal static class AiCommands
     {
         "openai" => new AiClient(new[] { s.OpenAi }),
         "deepseek" => new AiClient(new[] { s.DeepSeek }),
+        "anthropic" => new AiClient(new[] { s.Anthropic }),
         _ => s.CreateClient(),
     };
 

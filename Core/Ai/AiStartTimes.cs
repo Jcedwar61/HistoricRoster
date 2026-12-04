@@ -50,7 +50,8 @@ public static class AiStartTimes
                 changed += Apply(season, known);
 
         var web = settings.OpenAi.Usable ? settings.OpenAi : null;
-        var memory = settings.DeepSeek.Usable ? settings.DeepSeek : null;
+        // DeepSeek answers from memory; Anthropic takes its place when DeepSeek isn't set up.
+        var memory = settings.DeepSeek.Usable ? settings.DeepSeek : settings.Anthropic.Usable ? settings.Anthropic : null;
         if (web == null && memory == null) return changed;
         var toAsk = seasons.Where(s => s.Any(Missing) && !skip.Contains("ai:f1-start-" + s.Key)).ToList();
         if (toAsk.Count == 0) return changed;

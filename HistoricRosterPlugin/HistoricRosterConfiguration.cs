@@ -104,5 +104,11 @@ public class HistoricRosterConfiguration : IValidateConfiguration<HistoricRoster
     [YamlMember(Description = "After each race, tell every player how they did against the real driver whose seat they took")]
     public bool CompareWithHistory { get; init; } = true;
 
+    [YamlMember(Description = "Anthropic API key. Empty = use the ANTHROPIC_API_KEY environment variable. Leave both empty to turn the Anthropic integration off.")]
+    public string AnthropicApiKey { get; init; } = "";
+
+    [YamlMember(Description = "Claude model used for Anthropic API requests")]
+    public string AnthropicModel { get; init; } = AnthropicClient.DefaultModel;
+
     [YamlIgnore] public int EffectiveMaxYear => MaxYear > 0 ? MaxYear : DateTime.UtcNow.Year;
 }

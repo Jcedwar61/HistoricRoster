@@ -41,6 +41,16 @@ catch (Exception ex)
 
 // ------------------------------------------------------------------ helpers
 
+/// <summary>One question to the AI services set up in the program's AI settings (preferred first, then the fallbacks).</summary>
+AskAi AiAsker()
+{
+    var settings = HistoricRosterPlugin.Ai.AiSettings.LoadFromProgram();
+    if (!settings.Configured) throw new InvalidOperationException(HistoricRosterPlugin.Ai.AiClient.NotConfiguredText);
+    var client = settings.CreateClient();
+    return (system, prompt, ct) => client.CompleteAsync(
+        new[] { HistoricRosterPlugin.Ai.AiMessage.System(system), HistoricRosterPlugin.Ai.AiMessage.User(prompt) }, ct);
+}
+
 // Roster folder: --rosters, else <server>\rosters for --server, else the tool's own rosters folder.
 Workspace Ws()
 {
@@ -79,7 +89,7 @@ int Help()
           build-db  [--from 1950] [--to 2026]  Build historic_rosters_db.json with real grids:
                     [--series f1,nascar,endurance,nascar-classic,imsa,wec,imsa-classic,indycar,cart,dtm,supercars]
                                                     (default: all)
-                    [--nascar-series 1,2,3] [--refresh] [--server <AssettoServer folder> | --rosters <folder>]
+                    [--nascar-series 1,2,3] [--refresh] [--wiki-ai] [--server <AssettoServer folder> | --rosters <folder>]
                     [--no-ai]                       skip the AI step (real F1 chassis names, OpenAI + DeepSeek)
           scan                                 Match installed cars to real cars; rosters from your liveries
           champ [file or folder]               Import Content Manager championships (.champ): exact car,
@@ -103,7 +113,8 @@ int Help()
           install-app                          Install the "Historic Roster" CSP app (apps sidebar in game)
           wiki <article title>                 Check how a Wikipedia race article is read
           wiki-season <series> <year> [--import n]  Race articles of a season article (series: wec, imsa-classic,
-                                               indycar, cart, dtm, supercars); --import reads the first n
+                                               indycar, cart, dtm, supercars); --import reads the first n; --ai parses
+                                               tables the regex can't read with Claude (ANTHROPIC_API_KEY)
           imsa <year> [--mpc] [--import n]     IMSA races in IMSA's timing archive (--mpc: Michelin Pilot Challenge)
         """ + "\n" + AiCommands.HelpText + """
 
@@ -149,6 +160,8 @@ async Task<int> BuildDb()
         NascarSeries = (cli.Get("nascar-series") ?? "1").Split(',').Select(int.Parse).ToArray(),
         Refresh = cli.Has("refresh"),
         Ai = cli.Has("no-ai") ? null : HistoricRosterPlugin.Ai.AiSettings.LoadFromProgram(),
+        // --wiki-ai: race articles the regex can't read are parsed by the AI (one request each, so it's opt-in).
+        WikiAi = cli.Has("wiki-ai") ? AiAsker() : null,
     }, Log);
     return 0;
 }
@@ -380,9 +393,11 @@ async Task<int> WikiSeason()
     if (await importer.SeasonAsync(series, year) is not { } season) { Console.WriteLine("No season article found."); return 1; }
     var links = WikiSeasonImporter.RaceLinks(season.Html, year, season.Title.Contains('\u2013'));
     Console.WriteLine($"{season.Title}: {links.Count} linked articles that may be races");
+    // --ai: articles whose table the regex parser can't read are parsed by the AI (the services in AI settings).
+    AskAi? ai = cli.Has("ai") ? AiAsker() : null;
     foreach (var title in links.Take(cli.GetInt("import") ?? 0))
     {
-        var day = await importer.ImportRaceAsync(series, title);
+        var day = await importer.ImportRaceAsync(series, title, ai: ai);
         if (day.Count == 0) Console.WriteLine($"  -  {title}: not a race of this championship / no results");
         foreach (var r in day)
         {

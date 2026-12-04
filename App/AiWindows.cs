@@ -19,7 +19,10 @@ public class AiSettingsWindow : Window
     private readonly PasswordBox _deepSeekKey = new() { Padding = new Thickness(4, 3, 4, 3) };
     private readonly ComboBox _deepSeekModel = new() { IsEditable = true };
     private readonly TextBox _deepSeekUrl = new() { Padding = new Thickness(4, 3, 4, 3) };
-    private readonly ComboBox _preferred = new() { ItemsSource = new[] { "OpenAI", "DeepSeek" } };
+    private readonly PasswordBox _anthropicKey = new() { Padding = new Thickness(4, 3, 4, 3) };
+    private readonly ComboBox _anthropicModel = new() { IsEditable = true };
+    private readonly TextBox _anthropicUrl = new() { Padding = new Thickness(4, 3, 4, 3) };
+    private readonly ComboBox _preferred = new() { ItemsSource = new[] { "OpenAI", "DeepSeek", "Anthropic" } };
     private readonly CheckBox _fallback = new() { Content = "If it fails or has no key, use the other service" };
     private readonly CheckBox _colours = new() { Content = "Generated liveries use each team's real colour (asks the AI)" };
     private readonly TextBlock _status = Dlg.Text("", 12);
@@ -27,7 +30,7 @@ public class AiSettingsWindow : Window
     public AiSettingsWindow(AiSettings settings)
     {
         _s = settings;
-        Title = "AI settings (OpenAI and DeepSeek)"; Width = 640; SizeToContent = SizeToContent.Height;
+        Title = "AI settings (OpenAI, DeepSeek, Anthropic)"; Width = 640; SizeToContent = SizeToContent.Height;
         WindowStartupLocation = WindowStartupLocation.CenterOwner; ShowInTaskbar = false; ResizeMode = ResizeMode.NoResize;
         SetResourceReference(BackgroundProperty, "Bg");
 
@@ -39,7 +42,11 @@ public class AiSettingsWindow : Window
         _deepSeekModel.ItemsSource = new[] { "deepseek-chat", "deepseek-reasoner" };
         _deepSeekModel.Text = settings.DeepSeekModel;
         _deepSeekUrl.Text = settings.DeepSeekUrl ?? "";
-        _preferred.SelectedItem = settings.Preferred == "DeepSeek" ? "DeepSeek" : "OpenAI";
+        _anthropicKey.Password = settings.AnthropicKey;
+        _anthropicModel.ItemsSource = new[] { "claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-5-5" };
+        _anthropicModel.Text = settings.AnthropicModel;
+        _anthropicUrl.Text = settings.AnthropicUrl ?? "";
+        _preferred.SelectedItem = settings.Preferred is "DeepSeek" or "Anthropic" ? settings.Preferred : "OpenAI";
         _fallback.IsChecked = settings.Fallback;
         _colours.IsChecked = settings.TeamColours;
 
@@ -52,6 +59,7 @@ public class AiSettingsWindow : Window
 
         root.Children.Add(Section("OpenAI", "platform.openai.com/api-keys", _openAiKey, _openAiModel, _openAiUrl, () => Endpoint(AiProvider.OpenAI)));
         root.Children.Add(Section("DeepSeek", "platform.deepseek.com/api_keys", _deepSeekKey, _deepSeekModel, _deepSeekUrl, () => Endpoint(AiProvider.DeepSeek)));
+        root.Children.Add(Section("Anthropic", "console.anthropic.com/settings/keys", _anthropicKey, _anthropicModel, _anthropicUrl, () => Endpoint(AiProvider.Anthropic)));
 
         var pref = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 6) };
         pref.Children.Add(new TextBlock { Text = "Use first", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0), Foreground = Ui.Muted });
@@ -70,9 +78,12 @@ public class AiSettingsWindow : Window
         Content = root;
     }
 
-    private AiEndpoint Endpoint(AiProvider p) => p == AiProvider.OpenAI
-        ? new AiEndpoint(p, _openAiKey.Password, _openAiModel.Text, NullIfEmpty(_openAiUrl.Text))
-        : new AiEndpoint(p, _deepSeekKey.Password, _deepSeekModel.Text, NullIfEmpty(_deepSeekUrl.Text));
+    private AiEndpoint Endpoint(AiProvider p) => p switch
+    {
+        AiProvider.OpenAI => new AiEndpoint(p, _openAiKey.Password, _openAiModel.Text, NullIfEmpty(_openAiUrl.Text)),
+        AiProvider.DeepSeek => new AiEndpoint(p, _deepSeekKey.Password, _deepSeekModel.Text, NullIfEmpty(_deepSeekUrl.Text)),
+        _ => new AiEndpoint(p, _anthropicKey.Password, _anthropicModel.Text, NullIfEmpty(_anthropicUrl.Text)),
+    };
 
     private static string? NullIfEmpty(string s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
 
@@ -141,6 +152,9 @@ public class AiSettingsWindow : Window
 
     private void Save()
     {
+        _s.AnthropicKey = _anthropicKey.Password;
+        _s.AnthropicModel = string.IsNullOrWhiteSpace(_anthropicModel.Text) ? AiEndpoint.AnthropicDefaultModel : _anthropicModel.Text.Trim();
+        _s.AnthropicUrl = NullIfEmpty(_anthropicUrl.Text);
         _s.OpenAiKey = _openAiKey.Password;
         _s.OpenAiModel = string.IsNullOrWhiteSpace(_openAiModel.Text) ? AiEndpoint.OpenAiDefaultModel : _openAiModel.Text.Trim();
         _s.OpenAiUrl = NullIfEmpty(_openAiUrl.Text);

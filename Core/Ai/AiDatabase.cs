@@ -52,7 +52,7 @@ public static class AiDatabase
             if (cache.Seasons.TryGetValue(season.Key.ToString(), out var known))
                 changed += Apply(season, known);
 
-        var endpoints = new[] { settings.OpenAi, settings.DeepSeek }.Where(e => e.Usable).ToList();
+        var endpoints = new[] { settings.OpenAi, settings.DeepSeek, settings.Anthropic }.Where(e => e.Usable).ToList();
         if (endpoints.Count == 0) return changed;
         var thisYear = DateTime.UtcNow.Year;
         var toAsk = seasons
