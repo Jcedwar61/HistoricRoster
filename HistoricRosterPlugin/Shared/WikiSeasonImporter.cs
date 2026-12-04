@@ -118,13 +118,32 @@ public class WikiSeasonImporter
     /// The race(s) of an article (a weekend can have two), or none when it isn't one of this championship's races (the
     /// article doesn't name the championship) or has no classification table.
     /// </summary>
-    public async Task<List<Roster>> ImportRaceAsync(WikiSeries series, string title, CancellationToken ct = default)
+    /// <param name="ai">When set, a championship race whose table the regex parser can't read is parsed by the AI.</param>
+    public async Task<List<Roster>> ImportRaceAsync(WikiSeries series, string title, CancellationToken ct = default, AskAi? ai = null)
     {
         if (await WikipediaImporter.FetchPageAsync(title, ct) is not { } page) return new();
-        return FromArticle(series, page.Title, page.Html);
+        var rosters = FromArticle(series, page.Title, page.Html);
+        if (rosters.Count == 0 && ai != null && IsChampionshipArticle(series, page.Title, page.Html))
+        {
+            var races = await AiWikiParser.ParseRacesAsync(ai, page.Html, ct);
+            if (races.Count > 0) rosters = FromArticle(series, page.Title, page.Html, races, AiWikiParser.NoteText);
+        }
+        return rosters;
     }
 
-    public static List<Roster> FromArticle(WikiSeries series, string pageTitle, string html)
+    /// <summary>The article is a race of this championship (named in its info box or opening), whatever its tables say.</summary>
+    public static bool IsChampionshipArticle(WikiSeries series, string pageTitle, string html)
+    {
+        if (!Regex.Match(pageTitle, @"^(\d{4})\b").Success || IsSeasonTitle(pageTitle)) return false;
+        html = Regex.Replace(html, "<style[^>]*>.*?</style>", "", RegexOptions.Singleline);
+        var about = Plain(Infobox(html) ?? Lead(html));
+        return series.SeriesWords.Any(w => Regex.IsMatch(about, $@"\b{Regex.Escape(w)}s?\b", RegexOptions.IgnoreCase));
+    }
+
+    /// <param name="parsedRaces">Entries read by another parser (the AI fallback); null = read the article's tables.</param>
+    /// <param name="note">Added to the roster notes.</param>
+    public static List<Roster> FromArticle(WikiSeries series, string pageTitle, string html,
+        List<List<RosterEntry>>? parsedRaces = null, string? note = null)
     {
         var none = new List<Roster>();
         var y = Regex.Match(pageTitle, @"^(\d{4})\b");
@@ -137,7 +156,7 @@ public class WikiSeasonImporter
         var about = Plain(box ?? lead);
         if (!series.SeriesWords.Any(w => Regex.IsMatch(about, $@"\b{Regex.Escape(w)}s?\b", RegexOptions.IgnoreCase))) return none;
 
-        var races = WikipediaImporter.ParseRaces(html, null).Where(r => r.Count(e => e.Position != null) >= 3).ToList();
+        var races = parsedRaces ?? WikipediaImporter.ParseRaces(html, null).Where(r => r.Count(e => e.Position != null) >= 3).ToList();
         if (races.Count == 0) return none;
         var track = box != null ? Track(box) : null;
         if (track == null && CircuitLink(lead) is { } leadCircuit) track = new RosterTrack { Name = leadCircuit, Key = leadCircuit.ToLowerInvariant() };
@@ -165,7 +184,8 @@ public class WikiSeasonImporter
             Date = date,
             Track = new RosterTrack { Name = track.Name, Key = track.Key, Locality = track.Locality },
             Source = "Wikipedia: https://en.wikipedia.org/wiki/" + Uri.EscapeDataString(pageTitle.Replace(' ', '_')),
-            Notes = races.Count > 1 ? $"Race {i + 1} of {races.Count} of the weekend." : null,
+            Notes = string.Join(" ", new[] { note, races.Count > 1 ? $"Race {i + 1} of {races.Count} of the weekend." : null }
+                .Where(s => s != null)) is { Length: > 0 } joined ? joined : null,
             Entries = entries,
         }).ToList();
     }

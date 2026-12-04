@@ -7,8 +7,8 @@ using System.Text.Json.Serialization;
 namespace HistoricRosterPlugin.Ai;
 
 /// <summary>
-/// OpenAI and DeepSeek settings, saved in settings.json. The API keys are encrypted for your Windows user (DPAPI),
-/// so the file is useless on another account or PC. OPENAI_API_KEY / DEEPSEEK_API_KEY environment variables work too.
+/// OpenAI, DeepSeek and Anthropic settings, saved in settings.json. The API keys are encrypted for your Windows user (DPAPI),
+/// so the file is useless on another account or PC. OPENAI_API_KEY / DEEPSEEK_API_KEY / ANTHROPIC_API_KEY environment variables work too.
 /// </summary>
 public class AiSettings
 {
@@ -23,6 +23,10 @@ public class AiSettings
     public string? DeepSeekKeyProtected { get; set; }
     public string DeepSeekModel { get; set; } = AiEndpoint.DeepSeekDefaultModel;
     public string? DeepSeekUrl { get; set; }
+
+    public string? AnthropicKeyProtected { get; set; }
+    public string AnthropicModel { get; set; } = AiEndpoint.AnthropicDefaultModel;
+    public string? AnthropicUrl { get; set; }
 
     /// <summary>Generated liveries take each team's real colour (asked from the AI).</summary>
     public bool TeamColours { get; set; } = true;
@@ -41,17 +45,27 @@ public class AiSettings
         set => DeepSeekKeyProtected = Protect(value);
     }
 
+    [JsonIgnore]
+    public string AnthropicKey
+    {
+        get => Unprotect(AnthropicKeyProtected) ?? Environment.GetEnvironmentVariable(AnthropicClient.ApiKeyEnvironmentVariable) ?? "";
+        set => AnthropicKeyProtected = Protect(value);
+    }
+
     // Never serialized: these carry the decrypted keys.
     [JsonIgnore] public AiEndpoint OpenAi => new(AiProvider.OpenAI, OpenAiKey, OpenAiModel, OpenAiUrl);
     [JsonIgnore] public AiEndpoint DeepSeek => new(AiProvider.DeepSeek, DeepSeekKey, DeepSeekModel, DeepSeekUrl);
+    [JsonIgnore] public AiEndpoint Anthropic => new(AiProvider.Anthropic, AnthropicKey, AnthropicModel, AnthropicUrl);
 
-    [JsonIgnore] public bool Configured => OpenAi.Usable || DeepSeek.Usable;
+    [JsonIgnore] public bool Configured => OpenAi.Usable || DeepSeek.Usable || Anthropic.Usable;
 
+    /// <summary>The services with a key, the preferred one first, then the others in the order OpenAI, DeepSeek, Anthropic.</summary>
     public AiClient CreateClient()
     {
-        var first = Preferred == nameof(AiProvider.DeepSeek) ? DeepSeek : OpenAi;
-        var second = first.Provider == AiProvider.OpenAI ? DeepSeek : OpenAi;
-        return new AiClient(Fallback || !first.Usable ? new[] { first, second } : new[] { first });
+        var all = new[] { OpenAi, DeepSeek, Anthropic };
+        var first = all.FirstOrDefault(e => e.Provider.ToString() == Preferred) ?? OpenAi;
+        var order = new[] { first }.Concat(all.Where(e => e.Provider != first.Provider)).ToList();
+        return new AiClient(Fallback || !first.Usable ? order : order.Take(1));
     }
 
     public AiAssistant CreateAssistant() => new(CreateClient());

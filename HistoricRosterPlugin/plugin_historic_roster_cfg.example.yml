@@ -33,3 +33,7 @@ EnableF1Import: true                  # Jolpica F1 API, 1950-today
 EnableNascarImport: true              # NASCAR results feed, 2017-today (unofficial)
 CaptureRaceResults: false             # save each finished race on this server in rosters/captured
 CaptureGuids: false                   # store Steam GUIDs in captured rosters (reserves slots on reload)
+
+# Anthropic API (optional). Leave the key empty and unset ANTHROPIC_API_KEY to keep it off.
+AnthropicApiKey: ""                   # or set the ANTHROPIC_API_KEY environment variable (preferred: keeps the key out of files)
+AnthropicModel: claude-sonnet-5-5     # any Claude model ID, e.g. claude-haiku-5-5 for cheaper calls

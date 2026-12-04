@@ -19,6 +19,7 @@ namespace HistoricRosterPlugin;
 ///   /roster_nascar &lt;year&gt; &lt;series&gt; [n]  (admin) list a season (1=Cup 2=Xfinity 3=Truck), or import race n
 ///   /roster_load &lt;id&gt; [options]     (admin) write cars + track + race length + real conditions; restart to apply
 ///   /roster_restore                  (admin) put back the config files from before the last load
+///   /roster_ask &lt;question&gt;          (admin) ask Claude about the loaded roster (needs AnthropicApiKey or ANTHROPIC_API_KEY)
 /// </summary>
 public class HistoricRosterCommandModule : ACModuleBase
 {
@@ -210,6 +211,39 @@ public class HistoricRosterCommandModule : ACModuleBase
         }
         Say($"{seats.Count} of {active.Slots.Count} seats booked in {active.RosterName} (a booked seat stays empty if its player doesn't join):");
         foreach (var b in seats.Take(MaxLines)) Say($"{b.Driver}{(b.Number != null ? " #" + b.Number : "")} - {b.PlayerName}");
+    }
+
+    /// <summary>
+    /// /roster_ask &lt;question&gt;: asks Claude (AnthropicApiKey / ANTHROPIC_API_KEY). The loaded roster, if any, is given as context.
+    /// </summary>
+    [Command("roster_ask"), RequireAdmin]
+    public async Task AskAsync([Remainder] string question)
+    {
+        var key = AnthropicClient.ResolveApiKey(_configuration.AnthropicApiKey);
+        if (key == null) { Say("Anthropic is not set up: add AnthropicApiKey to the plugin config or set ANTHROPIC_API_KEY."); return; }
+        if (string.IsNullOrWhiteSpace(question)) { Say("Usage: /roster_ask <question>"); return; }
+
+        var system = "You are the assistant for an Assetto Corsa server that replays real motorsport races with historic rosters. " +
+                     "Answer briefly, in plain ASCII text, in a few short lines.";
+        var active = _store.GetActive();
+        if (active != null)
+        {
+            var drivers = string.Join("; ", active.Slots.OrderBy(s => s.Slot).Take(60)
+                .Select(s => $"{s.Driver}{(s.RealPosition != null ? $" P{s.RealPosition}" : "")}"));
+            system += $"\nThe roster currently loaded is {active.RosterName}. Drivers in slot order: {drivers}.";
+        }
+
+        try
+        {
+            using var client = new AnthropicClient(key, _configuration.AnthropicModel);
+            var reply = await client.AskAsync(question, system, maxTokens: 400);
+            foreach (var line in reply.Split('\n').Where(l => l.Trim().Length > 0).Take(MaxLines)) Say(line.Trim());
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "HistoricRoster: roster_ask failed");
+            Say($"Anthropic request failed: {ex.Message}");
+        }
     }
 
     [Command("roster_f1"), RequireAdmin]

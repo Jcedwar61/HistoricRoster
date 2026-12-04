@@ -18,6 +18,8 @@ public record DbBuildOptions
     /// <summary>1 = Cup, 2 = Xfinity, 3 = Truck.</summary>
     public int[] NascarSeries { get; init; } = { 1 };
     public bool Refresh { get; init; }
+    /// <summary>The AI parses the Wikipedia race articles whose results table the regex can't read. Null = off.</summary>
+    public AskAi? WikiAi { get; init; }
     /// <summary>OpenAI / DeepSeek fill in what the sources lack (real F1 chassis names). Null = no AI.</summary>
     public AiSettings? Ai { get; init; }
 }
@@ -210,7 +212,7 @@ public static class DatabaseBuilder
                     if (skip.Contains(seasonKey)) continue; // only the entry list was needed this time
                     try
                     {
-                        var raceDay = await seasons.ImportRaceAsync(series, title, ct);
+                        var raceDay = await seasons.ImportRaceAsync(series, title, ct, o.WikiAi);
                         if (raceDay.Count == 0)
                         {
                             if (!title.StartsWith(DateTime.Now.Year.ToString())) skip.Add("wiki:" + title);

@@ -260,8 +260,8 @@ public partial class MainWindow
             MessageBox.Show("Nothing to search for: what's missing is official Kunos content (get it on Steam).", "Historic Roster");
             return;
         }
-        var endpoints = new[] { _settings.Ai.OpenAi, _settings.Ai.DeepSeek }.Where(x => x.Usable).ToList();
-        var services = string.Join(" and ", endpoints.Select(x => x.Provider == AiProvider.OpenAI ? $"OpenAI ({x.Model}, web search)" : $"DeepSeek ({x.Model})"));
+        var endpoints = new[] { _settings.Ai.OpenAi, _settings.Ai.DeepSeek, _settings.Ai.Anthropic }.Where(x => x.Usable).ToList();
+        var services = string.Join(" and ", endpoints.Select(x => x.Provider == AiProvider.OpenAI ? $"OpenAI ({x.Model}, web search)" : $"{x.Name} ({x.Model})"));
         string Search(string name) => resolver.SearchSources(name)[0].Url;
         new ModOptionsWindow(requests, services,
             (r, ct) => ModScout.FindAsync(endpoints, r, Search, ct),
