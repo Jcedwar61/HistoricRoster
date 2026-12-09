@@ -53,8 +53,7 @@ public class AiAssistant
                      "compared with what really happened. Highlight the user's drive, the biggest movers against history and anything remarkable. No preamble.");
         p.AppendLine();
         p.AppendLine($"Headline: {cmp.Headline}");
-        if (cmp.Race.Watched) p.AppendLine("This was an AI-only race the user watched; no driver was the user.");
-        else if (cmp.Player is { } me) p.AppendLine($"The user drove in {me.Driver}'s seat{(string.IsNullOrWhiteSpace(cmp.Race.PlayerName) ? "" : $" under the name {cmp.Race.PlayerName}")}.");
+        if (cmp.Player is { } me) p.AppendLine($"The user drove in {me.Driver}'s seat{(string.IsNullOrWhiteSpace(cmp.Race.PlayerName) ? "" : $" under the name {cmp.Race.PlayerName}")}.");
         p.AppendLine("Result (user's race position | driver | team | real grid | real finish | places vs history):");
         foreach (var r in cmp.Rows.OrderBy(r => r.YourRacePosition ?? 999).Take(45))
             p.AppendLine($"{(r.YourRacePosition is { } y ? "P" + y : "-")} | {r.Driver}{(r.IsPlayer ? " (USER)" : "")} | {r.Team} | " +

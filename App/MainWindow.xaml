@@ -511,8 +511,6 @@
                 <Border x:Name="ActionBar" Grid.Row="1" Style="{StaticResource CardBorder}" Visibility="Collapsed" Padding="18,12" Margin="0,4,10,18">
                     <DockPanel>
                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                            <CheckBox x:Name="WatchBox" Content="Watch only (AI drives every car)" VerticalAlignment="Center" Margin="0,0,18,0"
-                                      Checked="Watch_Changed" Unchecked="Watch_Changed"/>
                             <Button x:Name="WriteButton" Content="Write to Assetto Corsa" Click="Write_Click"
                                     ToolTip="Write this race into Documents\Assetto Corsa\cfg\race.ini (backed up first)"/>
                             <Button x:Name="CmButton" Content="Add to Content Manager" Click="Cm_Click"

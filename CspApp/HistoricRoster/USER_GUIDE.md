@@ -70,7 +70,7 @@ installed and that have real cars or stand-ins. Each race shows how many of its 
     *Weather* (every weather installed, Sol included), and *Temperature*.
   - *Use the real race-day weather and start time* (on by default): looks up the weather at
     the real race (Open-Meteo's historical records, from 1940; needs the internet) and sets the
-    real local start time, weather and temperature, the same whether you race or watch. The
+    real local start time, weather and temperature. The
     race is written with the real **date**, the circuit's **position and time zone** and the
     real **weather type** (rain included) for your weather controller (Pure, Sol or CSP's own),
     so the sun, the season, darkness and the sky match the real day. Start times come from the
@@ -117,9 +117,9 @@ installed and that have real cars or stand-ins. Each race shows how many of its 
   the presets menu and pick **Historic Roster > (race name)**. The grid is also saved on its own
   under the Race Grids presets. Restart Content Manager if it was open. Content Manager's Quick
   Drive race has no practice or qualifying, so only the race is saved.
-- **Start race** (or **Watch race**) writes it and starts it **through Content Manager**, which
+- **Start race** writes it and starts it **through Content Manager**, which
   starts Assetto Corsa its usual way. CM is handed this exact race file, so the real grid,
-  names, sessions and the watch-only flag are kept as written. Without Content Manager, the
+  names and sessions are kept as written. Without Content Manager, the
   program starts `acs.exe` directly (Steam must be running then).
 - Starting a race from Content Manager afterwards replaces this race with Content Manager's.
 
@@ -188,16 +188,13 @@ What the AI does:
 Only the data the feature needs is sent (the race and grid, names of your installed cars or tracks, your
 question), and only when you use a feature. AI can get facts wrong.
 
-## The grid, the Safety Car and the AI: all built in
+## The grid and the Safety Car: all built in
 
 Historic Roster needs no other CSP apps for a race. The in-game app (installed by the program
 before every race when Custom Shaders Patch is there) does it all, offline, in the races the
 program writes; other races are left alone.
 
-- **The starting grid.** Each car starts from its real grid slot. In a watched race, where a
-  track's grid boxes are too tight for the field, the in-game app lays the grid out itself before
-  the start: every car 8 m behind the one ahead, in the two lanes of the first two grid boxes. A
-  grid that is already spaced well is left as it is, and a restart lays it out again. A race you
+- **The starting grid.** Each car starts from its real grid slot. A race you
   drive starts from the track's own grid boxes, and no AI car is moved. Your driver's real slot is also
   written to `race.ini` (`STARTING_POSITION`); with qualifying first, it comes from qualifying.
 - **The Safety Car.** **Add a Safety Car** (off by default) puts one (`ferrari_458_s3`, using a
@@ -208,11 +205,6 @@ program writes; other races are left alone.
   at Safety Car speed. Once the track has been clear for two laps, *Safety Car in
   this lap* is shown, it peels into the pits, and the race goes green when the leader crosses the
   line. Untick it for a race without a Safety Car; the choice is saved as soon as you change it.
-- **The AI, in a watched race.** The in-game app drives the AI cars on top of Assetto Corsa's
-  own AI: cars back off at corners where cars have spun or gone off before (learned per track,
-  and kept for next time), slow down and move over for a car stopped ahead (local yellows), make
-  way for the leaders when they're lapped (blue flags), and leave room when side by side. At the
-  same time it steers every car to its real result (below).
 - The grid is limited to the track's pit boxes (Assetto Corsa's own limit). The Safety Car is
   added on top of the real grid and never takes a real car's place: if every pit box is used by a
   real car, no Safety Car is added and the program says so.
@@ -265,8 +257,6 @@ RosterTool install-app
 In game, open the **apps sidebar on the right edge of the screen** and click
 **Historic Roster**. It needs Custom Shaders Patch (CSP): any build that runs Lua apps, release or
 preview. On an older build, anything that build can't do is switched off and the rest still works.
-For example, the director camera needs a build with scripted cameras; without one, Assetto Corsa's
-own cameras are used.
 
 ### The server plugin (for hosting)
 
@@ -365,7 +355,7 @@ the report lists each skipped round and any driver it couldn't find in the real 
 |---|---|
 | **Races** | Search ("le mans 2008", "monaco") and filter by series. Click a race to select it. |
 | **Grid** | The real grid. A car name in green is installed on your PC; red means it is missing. Hover for the AC car folder and livery. |
-| **Classes** | Only in multi-class races you drive or watch offline: every class in its running order, with each car's overall place and laps down. |
+| **Classes** | Only in multi-class races you drive, offline: every class in its running order, with each car's overall place and laps down. |
 | **Get content** | What this race needs that your PC doesn't have, with an **Open** button per item and **Download and install all missing**. |
 | **Admin** | Load a race on the server, undo, status, and import F1/NASCAR races. Only server admins can do these: log in first with `/admin <password>` in chat. |
 | **Settings** | Server address and RosterTool path overrides, your content folders, the on-screen class position for multi-class races, and a button that opens this guide. |
@@ -466,9 +456,8 @@ sitter). You start from their grid slot in their car and livery, under your own 
 (`--name "Your Name"`; default: the name already in `race.ini`, which is backed up first). Every
 other real driver is AI in their own car and livery.
 
-The race gets the real start time (night included), date, sun, time zone and weather, with or
-without `--watch`. `--time 20:30` sets another local start; `--no-real-conditions` skips the
-weather lookup.
+The race gets the real start time (night included), date, sun, time zone and weather. `--time 20:30`
+sets another local start; `--no-real-conditions` skips the weather lookup.
 
 In the Historic Roster program it's the **Your seat** row: type your name, then pick the grid
 position whose driver you replace. The grid, the race, your results ("Jim (as Button)") and season
@@ -477,101 +466,6 @@ Content Manager presets (`--cm`) use Content Manager's own driver name.
 
 Online, a seat booked with `/roster_seat` is listed under the player's own name in the server's
 entry list.
-
-**Watching an AI race.** Tick **Watch only (AI drives every car)** next to the Start button (or
-`RosterTool race <id> --watch`). Every car is driven by the AI, the seat you picked included,
-and **every driver keeps their real name**; your name isn't used. The car Assetto Corsa treats
-as yours goes to the real winner, a car that never retires or pits, so AC never stops for its pit
-menu; the camera still starts on the seat you picked. **A watched race has no driver:** AC's HUD for
-your car (fuel, damage, proximity radar, wrong way, pit menu, mirror) and its messages to you are
-hidden, and while the race runs the program mutes CrewChief, SimHub and similar programs until the
-game closes (SimCast and SimCoach keep their sound). The camera starts on the seat
-you picked, on the TV cameras. It needs Custom Shaders Patch: the Historic Roster in-game app
-(installed or updated automatically by the program) switches on CSP's autopilot for that car
-when the race loads. Open the app from the apps sidebar for its **Watch** tab:
-
-- follow the **whole grid** (the default), the leader, the closest battle, or a car you pick from
-  the running order. **Next car** cuts to another car straight away (even in the middle of a
-  battle or a qualifying lap). In whole-grid and battle mode,
-  **a battle on track always comes first**: as soon as a car is within about 30 m of the car ahead,
-  the camera goes there and frames both cars, and stays while the fight lasts (until the gap grows
-  past about 55 m). A train of cars nose to tail counts as one battle, filmed at its front. With no
-  battle anywhere, it rotates through the field, giving screen time to whoever has gone longest
-  without it. **The Safety Car is never filmed**;
-- a caption in the bottom-left corner shows who is on screen (position, number, driver, car), and
-  which position a battle is for and against whom;
-- the **director camera** films whichever car you follow, mostly on trackside TV cameras, with an
-  onboard, helicopter or chase shot now and then (at most one every half a minute, after at least
-  four trackside shots), or pick one kind. On a track that has its own TV cameras (most do: the
-  ones its maker placed for AC's replays), it uses them **one set at a time, as a relay round the
-  lap**: each camera films its own stretch of road, and when the car leaves that stretch the
-  picture cuts to the next camera down the road, never back to one the car has already passed. The
-  sets (Tv 1, Tv 2 ...) film the same corners from other places, so they are never mixed; fixed
-  cameras that don't turn (a whole "Static" set, or a few in a set) aren't used, and where a set's
-  camera can't see the car, another set takes over from there. Each camera zooms within the range its maker gave it. A
-  new car to follow elsewhere sometimes brings another set (at most every minute and a half), and
-  **Next shot** switches to the next set. A track without its own cameras gets trackside cameras
-  placed well back from the edge on long lenses, where they have a clear view of the track (on
-  ovals: on the infield, above the walls), and as few of them as cover the lap are used the same
-  way, as a relay down the road (helicopter shots fill any stretch none of them sees, and stand in
-  for the first minute while they're placed). When a car is about to pass right by a camera, the
-  next camera takes it over (no whip pan, no sudden wide zoom). The camera keeps the car in the
-  picture, zoomed to the car itself, with a little room ahead of it in the direction it's moving;
-  its rival in a battle comes into the picture only when the two are close together as the camera
-  sees them (nose to tail down a long lens), never by zooming out until both are dots. Every camera
-  move and zoom starts and stops smoothly, and the camera follows the car without lagging behind it, so
-  the picture doesn't jerk; the helicopter keeps flying alongside instead of swinging round the car
-  in the corners. In a battle the rival stays the same while it's in range (in a train of cars the
-  picture doesn't swing between the car ahead and the car behind), and each car is followed for at
-  least 12 seconds. Changing to another car waits (up to 6 seconds) for the shot on screen to end by
-  itself, so the cut to the next camera and the change of car are one cut, not two. A change of car on
-  the same trackside camera is a smooth pan; otherwise it's a clean cut. It also cuts to a new shot
-  when something hides the car for more than a moment (a second and a half on the track's own
-  cameras), and within a second when the car pits, retires or stops; a camera that just lost the car
-  isn't used again for a few seconds, and one that loses it twice isn't used again that session. The journal gets a line every five minutes on how the race was
-  filmed (shots, their average length, how many were very short). Assetto Corsa's
-  own TV cameras can only follow your seat's car during a
-  live race, which is why the app brings its own. It only ever runs in a watch-only race;
-  untick it to get AC's cameras back;
-- **every session is filmed the way TV films it.** A watched weekend can be the race only,
-  qualifying and the race, or practice, qualifying and the race:
-  - **practice and qualifying** have no battles, so the director follows the cars on **flying
-    laps**: a qualifying lap is followed all the way to the line and its time and place shown
-    before the next car gets its turn; practice rotates through the cars out on track. Cars higher
-    up the times, cars currently up on their best lap and cars not seen for a while come first, with
-    more onboard laps than in the race. When nobody is out on track, the camera goes to a car
-    leaving the pits (pit lane cameras), else stays with a car in its pit box. **Leader** follows
-    the fastest car while it is out on track; **Closest battle** works like whole grid here;
-  - **the race** starts on your seat, on the trackside cameras as the field gets away. On
-    the **last lap** the camera stays with the leader and films it **crossing the line** from the
-    cameras at the finish, holds on the winner, then shows the next cars taking the chequered flag,
-    class winners and close finishes first. Cars on their cool-down lap are never treated as a
-    battle;
-  - the caption adds where the session is (*Race · Lap 12 / 50*, *Final lap*, *Qualifying ·
-    8:31 left*, *Chequered flag*) and what the car is doing: *Flying lap 0:45.2 −0.21* (green when
-    it's up on its best lap), *Lap 1:32.456 personal best P3*, *Out lap*, *In the pits*, *Wins the
-    race*, *Finishes GT1 P2*. In practice and qualifying the Watch tab's running order shows each
-    car's best lap;
-- the ideal racing line is switched off automatically while you watch, and back to how you had
-  it if you take over the car;
-- **Drive yourself** takes over the car (AC's own autopilot key, C, does the same), and **Let AI
-  drive** hands it back. While you drive, the AI just races: nothing steers it to the real result
-  (below) until you hand the car back.
-
-**A watched race finishes as it did in real life.** The in-game app steers every car to its real
-finishing position: it nudges each car's pace (AI level, and extra grip for cars too far back; never
-less grip, which makes the AI go off) toward its real place among the cars still running, gently
-at first and firmly in the last quarter of the race. From half distance, cars still out of place
-lose their collisions so they can get past cleanly, but only out of shot (never the car being
-filmed or its rival, and only far from the camera), and cars too far forward are held back. No car
-is ever moved to fix the order: AC doesn't count a lap during which a car was moved. A car that
-really can't get going (30 seconds standing still, or 45 seconds getting nowhere) is put back on
-the racing line where it was, out of shot, and repaired, and no car that finished in real life is
-retired by AC. Cars that really retired go into the pits at the same point of the race (scaled to your
-race length) and park there, and AC's own random AI retirements are switched off. The Watch tab
-shows how many cars are still out of their real place, and **Finish as in real life** turns it
-off. Nothing else needs to be installed or switched on: the in-game app drives the AI itself (see
-*The grid, the Safety Car and the AI: all built in*).
 
 **Multi-class races.** Endurance races with several classes on one grid (LMP1, LMP2, GTE Pro, GT3,
 prototypes ...) are handled class by class:
@@ -588,17 +482,11 @@ prototypes ...) are handled class by class:
 - in game, the Historic Roster app adds a **Classes** tab (every class in its running order, with
   each car's overall place and laps down) and shows your class position at the top of the screen
   while you drive (*Settings > Multi-class races: show my class position on screen* turns it off).
-  In a watched race the camera only treats cars of the same class as a battle (a prototype lapping
-  a GT car isn't one), and the caption shows the class position ("Battle for GT1 P3").
-
-A watched race still gets a result comparison with the real race afterwards, but no driver is
-marked as you and it never counts for a season. Content Manager presets can't carry the watch
-flag, so use **Watch race** or **Write to Assetto Corsa**.
 
 Options: `--laps 20`, `--ai-level 90`, and `--launch` to start the race through Content Manager
 (or `acs.exe` directly when CM isn't installed). Starting a *different* race from Content
 Manager overwrites `race.ini`. Or add `--cm` to also save the race as a Content Manager Quick
-Drive preset (under **Historic Roster**). Quick Drive uses CM's own driver name and can't watch.
+Drive preset (under **Historic Roster**). Quick Drive uses CM's own driver name.
 
 ## 10. The content catalog
 

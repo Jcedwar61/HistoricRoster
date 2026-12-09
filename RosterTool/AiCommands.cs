@@ -276,7 +276,7 @@ internal static class AiCommands
         await Check("help chat", async () =>
         {
             var text = ""; await foreach (var p in ai.ChatAsync(AiAssistant.HelpSystemPrompt(Guide(), AiAssistant.RaceFacts(race, 10)),
-                               new[] { AiMessage.User("In one or two sentences: how do I watch an AI-only race in this program?") })) text += p;
+                               new[] { AiMessage.User("In one or two sentences: how do I write a race to Assetto Corsa in this program?") })) text += p;
             return $"\"{OneLine(text, 200)}\"";
         });
 

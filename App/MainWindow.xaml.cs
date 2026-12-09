@@ -45,9 +45,7 @@ public partial class MainWindow : Window
             try { await OpenWorkspaceAsync(); }
             catch (Exception ex) { App.LogError("Load", ex); Log("Error: " + ex.Message); SetStatus("Could not load: " + ex.Message); }
         };
-        Closing += (_, _) => { SaveSettings(); CompanionMute.Stop(); };
-        // Companion apps a crash of this program left muted during a watched race get their sound back.
-        CompanionMute.RestoreLeftovers();
+        Closing += (_, _) => SaveSettings();
         // Messages from the shared importers (e.g. rate-limit waits) go to the Activity log.
         RosterLog.Info = m => Dispatcher.BeginInvoke(() => { Log(m); SetStatus(m); });
         RosterLog.Warn = m => Dispatcher.BeginInvoke(() => Log("Warning: " + m));
@@ -75,41 +73,11 @@ public partial class MainWindow : Window
             Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "Assetto Corsa", "cfg", "race.ini"));
         PlayerNameBox.Text = _settings.PlayerName ?? "";
         Ui.PlayerName = _settings.PlayerName;
-        WatchBox.IsChecked = _settings.Watch;
         _updatingUi = false;
     }
 
-    private void Watch_Changed(object sender, RoutedEventArgs e)
-    {
-        if (_updatingUi) return;
-        _settings.Watch = WatchBox.IsChecked == true;
-        ApplyWatch();
-    }
-
-    /// <summary>Watch-only on or off: your seat becomes the AI car the camera starts on.</summary>
-    /// <summary>The in-game app shipped with this program (installed into AC for watched races).</summary>
+    /// <summary>The in-game app shipped with this program (installed into AC when a race needs it).</summary>
     private static string BundledInGameApp => Path.Combine(AppContext.BaseDirectory, "CspApp", "HistoricRoster");
-
-    private void ApplyWatch()
-    {
-        // Needs CSP; the in-game app is installed from the bundled copy when it isn't there yet.
-        var canWatch = _apps?.Csp == true && (_apps.HistoricRosterApp || File.Exists(Path.Combine(BundledInGameApp, "HistoricRoster.lua")));
-        WatchBox.IsEnabled = canWatch;
-        WatchBox.ToolTip = canWatch
-            ? "The AI drives every car, the seat you picked included, and every driver keeps their real name. The camera starts on that seat; the Historic Roster app window in game lets you follow other cars."
-            : "Needs Custom Shaders Patch (CSP), which provides the autopilot that drives the car in your seat.";
-        var watch = canWatch && WatchBox.IsChecked == true;
-        PlayerNameBox.IsEnabled = !watch;
-        StartButton.Content = watch ? "Watch race" : "Start race";
-        if (_setup == null) return;
-        _setup.Watch = watch;
-        CmButton.IsEnabled = !watch;
-        CmButton.ToolTip = watch
-            ? "Content Manager writes its own race file without the watch flag: use Watch race or Write to Assetto Corsa."
-            : "Save this race as a Content Manager Quick Drive preset (and its grid as a Race Grids preset), under Historic Roster";
-        if (GridList.ItemsSource is IEnumerable<GridRow> rows) foreach (var row in rows) row.RefreshWatch();
-        ActionText.Text = Summary();
-    }
 
     private void PlayerName_Changed(object sender, TextChangedEventArgs e)
     {
@@ -327,7 +295,7 @@ public partial class MainWindow : Window
         SafetyCarBox.Visibility = Visibility.Visible;
 
         var notes = new List<string>();
-        if (!_apps.Csp) notes.Add("Custom Shaders Patch isn't installed: no Safety Car, grid layout or watched races.");
+        if (!_apps.Csp) notes.Add("Custom Shaders Patch isn't installed: no Safety Car or grid layout.");
         else if (!_apps.SafetyCarInstalled) notes.Add($"Safety Car {_apps.SafetyCarModel} isn't installed, so a race has no Safety Car.");
         CompanionText.Text = string.Join(" ", notes);
     }
@@ -527,7 +495,6 @@ public partial class MainWindow : Window
         ApplySettings();
         FillGrid();
         WriteButton.IsEnabled = StartButton.IsEnabled = CmButton.IsEnabled = _setup != null;
-        ApplyWatch();
         ActionText.Text = _setup == null ? reason + " Get it from the list above." : Summary();
         ActionText.Foreground = _setup == null ? Ui.Bad : (System.Windows.Media.Brush)FindResource("Ink");
         if (_setup != null && _safetyCarNote != null) Log(_safetyCarNote);
@@ -777,8 +744,7 @@ public partial class MainWindow : Window
             _ => $"race from P{p.GridPosition}",
         };
         var car = p.IsStandIn ? $"{p.Car.Model} standing in for the {p.Car.Entry.Car}" : p.Car.Entry.Car ?? p.Car.Model;
-        var you = s.Watch ? $"AI race to watch, camera on {p.Driver}"
-            : string.IsNullOrWhiteSpace(s.PlayerName) ? $"You: {p.Driver}" : $"You: {s.NameOf(p)} in {p.Driver}'s seat";
+        var you = string.IsNullOrWhiteSpace(s.PlayerName) ? $"You: {p.Driver}" : $"You: {s.NameOf(p)} in {p.Driver}'s seat";
         var racers = s.Grid.Count(x => !x.IsSafetyCar);
         var sc = s.Grid.Any(x => x.IsSafetyCar) ? " + Safety Car" : "";
         return (_safetyCarNote != null ? _safetyCarNote + "  " : "") +
@@ -868,22 +834,16 @@ public partial class MainWindow : Window
         if (_setup.Laps > 120 &&
             MessageBox.Show($"The real race distance is {_setup.Laps} laps. Write it like that?", "Historic Roster",
                 MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return false;
-        if (_setup.Watch || _apps?.Csp == true)
+        if (_apps?.Csp == true)
         {
-            // The in-game app runs the race: the grid, the Safety Car, and in a watched race the AI and the camera.
+            // The in-game app runs the race: the grid and the Safety Car.
             try
             {
                 if (InGameApp.EnsureCurrent(_ws.AcRoot, BundledInGameApp) is { } done)
-                    Log($"Historic Roster in-game app {done} in {InGameApp.InstalledFolder(_ws.AcRoot)} (it runs the grid, the Safety Car and watched races).");
+                    Log($"Historic Roster in-game app {done} in {InGameApp.InstalledFolder(_ws.AcRoot)} (it runs the grid and the Safety Car).");
             }
             catch (Exception ex)
             {
-                if (_setup.Watch)
-                {
-                    MessageBox.Show("Couldn't install the Historic Roster in-game app, which a watched race needs:\n" + ex.Message,
-                        "Historic Roster", MessageBoxButton.OK, MessageBoxImage.Error);
-                    return false;
-                }
                 Log("Couldn't install the Historic Roster in-game app (no grid layout or Safety Car in this race): " + ex.Message);
             }
         }
@@ -962,12 +922,10 @@ public partial class MainWindow : Window
             // Something was installed or removed since the race was set up: rebuild, so the Safety Car follows it.
             if (RefreshApps()) BuildSetup();
             if (!WriteRace()) return;
-            // Every race (driven or watched) starts through Content Manager when it's installed.
+            // Every race starts through Content Manager when it's installed.
             var how = AcLauncher.Start(_ws.AcRoot, _ws.RaceIniPath);
             Log($"Starting Assetto Corsa {how} ...");
             SetStatus($"Assetto Corsa is starting {how}.");
-            // A watched race has no driver: CrewChief, SimHub and the like are muted until the game closes.
-            if (_setup?.Watch == true) CompanionMute.DuringWatchedRace(m => Dispatcher.BeginInvoke(() => Log(m)));
             if (StartSimCastBox.IsChecked == true && StartSimCastBox.Visibility == Visibility.Visible)
             {
                 // Never let the commentary stop a race from starting.

@@ -80,14 +80,8 @@ public class RaceSetup
     /// <summary>Your driver name. It replaces the real driver of the seat you take; null = keep the name in race.ini.</summary>
     public string? PlayerName { get; set; }
 
-    /// <summary>
-    /// Watch only: the AI drives every car, your seat included (the Historic Roster in-game app turns on the CSP
-    /// autopilot at the start). Your seat keeps its real driver's name and is the car the camera starts on.
-    /// </summary>
-    public bool Watch { get; set; }
-
     /// <summary>The name shown for a slot: yours for your seat, else the real driver's.</summary>
-    public string NameOf(RaceSlot s) => s.IsPlayer && !Watch && !string.IsNullOrWhiteSpace(PlayerName) ? PlayerName!.Trim() : s.Driver;
+    public string NameOf(RaceSlot s) => s.IsPlayer && !string.IsNullOrWhiteSpace(PlayerName) ? PlayerName!.Trim() : s.Driver;
 
     /// <summary>
     /// The real grid from a resolved roster, in real grid order, pole sitter as player. Real cars that aren't installed
@@ -299,17 +293,12 @@ public static class RaceIniWriter
         catch (IOException) { return null; }
     }
 
-    /// <summary>Section with the watch-only flag, read by the Historic Roster in-game app.</summary>
+    /// <summary>Section of race.ini read by the Historic Roster in-game app (the Safety Car, the classes, the race it belongs to).</summary>
     public const string WatchSection = "HISTORIC_ROSTER";
 
-    /// <summary>
-    /// The player's own name and nationality in race.ini. After a watched race, CAR_0 carries the real driver's,
-    /// and the player's own are kept in [HISTORIC_ROSTER].
-    /// </summary>
+    /// <summary>The player's own name and nationality in race.ini.</summary>
     private static (string? Name, string? Nation) OwnName(IniDocument ini)
-        => ini.Get(WatchSection, "WATCH") == "1"
-            ? (ini.Get(WatchSection, "PLAYER_NAME"), ini.Get(WatchSection, "PLAYER_NATIONALITY"))
-            : (ini.Get("CAR_0", "DRIVER_NAME"), ini.Get("CAR_0", "NATIONALITY"));
+        => (ini.Get("CAR_0", "DRIVER_NAME"), ini.Get("CAR_0", "NATIONALITY"));
 
     /// <summary>
     /// Start time, date, place and weather, the way Content Manager writes them for Custom Shaders Patch:
@@ -387,15 +376,9 @@ public static class RaceIniWriter
     }
 
     /// <summary>
-    /// The car AC gives the user (CAR_0). Racing: your seat. Watching: the best real finisher, whatever seat the camera
-    /// starts on ([HISTORIC_ROSTER] CAMERA_CAR). AC treats CAR_0 as the player's car even with the autopilot driving it:
-    /// a pit stop there opens AC's pit menu and waits for you. So CAR_0 is a car that never retires, and the in-game app
-    /// keeps it out of the pits; every other car (your seat's driver too) pits and retires on its own like any AI car.
+    /// The car AC gives the user (CAR_0): your seat.
     /// </summary>
-    public static RaceSlot UserCar(RaceSetup setup)
-        => setup.Watch
-            ? setup.Grid.Where(s => !s.IsSafetyCar && s.Car.Entry.Position is > 0).OrderBy(s => s.Car.Entry.Position).FirstOrDefault() ?? setup.Player
-            : setup.Player;
+    public static RaceSlot UserCar(RaceSetup setup) => setup.Player;
 
     public static string Write(RaceSetup setup, string racePath)
     {
@@ -403,6 +386,7 @@ public static class RaceIniWriter
 
         // Keep the player's own name and nationality.
         var (myName, myNation) = OwnName(ini);
+        var ownName = !string.IsNullOrWhiteSpace(setup.PlayerName) ? setup.PlayerName!.Trim() : myName ?? "Player";
 
         if (File.Exists(racePath))
             File.Copy(racePath, $"{racePath}.{DateTime.Now:yyyyMMdd-HHmmss}.bak", overwrite: true);
@@ -410,29 +394,10 @@ public static class RaceIniWriter
         ini.RemoveSections(s => s.StartsWith("CAR_", StringComparison.OrdinalIgnoreCase)
                                 || s.StartsWith("SESSION_", StringComparison.OrdinalIgnoreCase)
                                 || s.Equals(WatchSection, StringComparison.OrdinalIgnoreCase));
-        var ownName = !string.IsNullOrWhiteSpace(setup.PlayerName) ? setup.PlayerName!.Trim() : myName ?? "Player";
-        if (setup.Watch)
-        {
-            // AC ignores unknown sections; the in-game app turns on the autopilot when it sees WATCH=1.
-            ini.Set(WatchSection, "WATCH", "1");
-            ini.Set(WatchSection, "PLAYER_NAME", ownName);
-            ini.Set(WatchSection, "PLAYER_NATIONALITY", myNation ?? "");
-        }
-
         var cars = CarOrder(setup);
-        var player = cars[0]; // the user's car (in a watched race, not necessarily the seat picked)
+        var player = cars[0]; // the user's car
         var raceCars = setup.Grid.Where(s => !s.IsSafetyCar).ToList();
         string F(double v) => v.ToString("0.##", CultureInfo.InvariantCulture);
-
-        // Watching: the car the camera starts on (the seat picked), by race.ini CAR_n index. And CAR_0's real driver:
-        // Content Manager, starting the race, replaces CAR_0's name and nationality with its own player's, so the
-        // in-game app puts the real ones back (CSP splits INI values at commas: none here).
-        if (setup.Watch)
-        {
-            ini.Set(WatchSection, "CAMERA_CAR", cars.IndexOf(setup.Player).ToString(CultureInfo.InvariantCulture));
-            ini.Set(WatchSection, "CAR0_NAME", player.Driver.Replace(",", " ").Trim());
-            if (NationCodes.Of(player.Car.Entry.Nation) is { } code) ini.Set(WatchSection, "CAR0_NATION", code);
-        }
 
         // Which race this section belongs to. Content Manager keeps sections it doesn't know when it writes race.ini for
         // another race, so the in-game app only uses this section while the loaded track and car count match these.
@@ -443,22 +408,6 @@ public static class RaceIniWriter
         // other AI car) and never films it.
         var safetyIndex = cars.FindIndex(s => s.IsSafetyCar);
         if (safetyIndex >= 0) ini.Set(WatchSection, "SAFETY_CAR", safetyIndex.ToString(CultureInfo.InvariantCulture));
-
-        if (setup.Watch)
-        {
-            // The real result, so the in-game app can steer the AI to it: per car (by race.ini CAR_n index) its real
-            // finishing position (0 = didn't finish) and real laps completed, plus the real and the race distance.
-            ini.Set(WatchSection, "REAL_RESULT", "1");
-            ini.Set(WatchSection, "REAL_LAPS", RaceDistance.RealLaps(setup.Roster).ToString(CultureInfo.InvariantCulture));
-            ini.Set(WatchSection, "RACE_LAPS", setup.Laps.ToString(CultureInfo.InvariantCulture));
-            for (var i = 0; i < cars.Count; i++)
-            {
-                if (cars[i].IsSafetyCar) continue;
-                var e = cars[i].Car.Entry;
-                ini.Set(WatchSection, $"CAR_{i}_POS", (e.Position ?? 0).ToString(CultureInfo.InvariantCulture));
-                ini.Set(WatchSection, $"CAR_{i}_LAPS", (e.Laps ?? 0).ToString(CultureInfo.InvariantCulture));
-            }
-        }
 
         if (setup.IsMultiClass)
         {
@@ -521,15 +470,7 @@ public static class RaceIniWriter
             ini.Set(s, "SETUP", "");
             ini.Set(s, "BALLAST", F(slot.Car.Entry.Ballast));
             ini.Set(s, "RESTRICTOR", slot.Car.Entry.Restrictor.ToString(CultureInfo.InvariantCulture));
-            if (i == 0 && setup.Watch)
-            {
-                // Watched race: the AI drives this seat too, under the real driver's name.
-                ini.Set(s, "DRIVER_NAME", slot.Driver);
-                ini.Set(s, "NATIONALITY", slot.Car.Entry.Nation ?? "");
-                ini.Set(s, "AI_LEVEL", F(setup.LevelOf(slot)));
-                ini.Set(s, "AI_AGGRESSION", F(setup.AiAggression));
-            }
-            else if (i == 0)
+            if (i == 0)
             {
                 // Your name replaces the real driver of the seat you took.
                 ini.Set(s, "DRIVER_NAME", ownName);
@@ -666,12 +607,10 @@ public record CompanionApps(string SafetyCarModel, bool SafetyCarInstalled, stri
 {
     public const string DefaultSafetyCar = "ferrari_458_s3";
 
-    /// <summary>Custom Shaders Patch is installed (needed for the autopilot that drives your car in a watched race).</summary>
+    /// <summary>Custom Shaders Patch is installed (the in-game app needs it).</summary>
     public bool Csp { get; init; }
-    /// <summary>The Historic Roster in-game app is installed (it turns the autopilot on in a watched race).</summary>
+    /// <summary>The Historic Roster in-game app is installed (it runs the grid and the Safety Car).</summary>
     public bool HistoricRosterApp { get; init; }
-    /// <summary>A watched race can run: CSP and the in-game app are both installed.</summary>
-    public bool CanWatch => Csp && HistoricRosterApp;
 
     public static CompanionApps Detect(string acRoot)
     {
@@ -703,7 +642,7 @@ public record CompanionApps(string SafetyCarModel, bool SafetyCarInstalled, stri
     };
 
     /// <summary>
-    /// Adds the Safety Car ON TOP of the finished grid; it never takes a real car's place, whether you race or watch.
+    /// Adds the Safety Car ON TOP of the finished grid; it never takes a real car's place.
     /// Returns null when added, else why it was left out (the in-game app runs it, and AC can't start more cars than
     /// the track's pit boxes; the real grid comes first).
     /// </summary>
@@ -756,7 +695,7 @@ public static class AcLauncher
 
     /// <summary>
     /// Starts the race in <paramref name="raceIniPath"/> through Content Manager (acmanager://race/config?configFile=...).
-    /// CM writes that file to race.ini exactly as given (names, sessions and the watch flag stay as written) and starts
+    /// CM writes that file to race.ini exactly as given (names and sessions stay as written) and starts
     /// Assetto Corsa its own way. Returns false when Content Manager isn't installed.
     /// </summary>
     public static bool LaunchViaContentManager(string raceIniPath)

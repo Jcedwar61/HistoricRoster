@@ -94,7 +94,7 @@ public partial class MainWindow
     {
         if (_current == null || Ai() is not { } ai) return;
         var roster = _current.Roster;
-        var seat = _setup?.Watch == true ? null : _setup?.Player.Driver;
+        var seat = _setup?.Player.Driver;
         new AiTextWindow("Preview: " + roster.Name, ct => ai.RacePreviewAsync(roster, seat, ct), ai.Client) { Owner = this }.Show();
     }
 
