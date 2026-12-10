@@ -203,6 +203,14 @@ public class AppSettings
     public bool StartSimCast { get; set; }
     /// <summary>OpenAI / DeepSeek: keys (encrypted), models and which features use them.</summary>
     public AiSettings Ai { get; set; } = new();
+    /// <summary>Main window size and position, so it reopens where it was left.</summary>
+    public double WindowWidth { get; set; } = 1400;
+    public double WindowHeight { get; set; } = 900;
+    public double? WindowLeft { get; set; }
+    public double? WindowTop { get; set; }
+    public bool WindowMaximized { get; set; }
+    /// <summary>The race that was open last, so the app reopens on it.</summary>
+    public string? LastRaceId { get; set; }
     /// <summary>0 in files written before versioning (the property is missing there), so they get migrated.</summary>
     public int SettingsVersion { get; set; }
 

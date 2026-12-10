@@ -45,7 +45,24 @@ public partial class MainWindow : Window
             try { await OpenWorkspaceAsync(); }
             catch (Exception ex) { App.LogError("Load", ex); Log("Error: " + ex.Message); SetStatus("Could not load: " + ex.Message); }
         };
+        RestoreWindowBounds();
         Closing += (_, _) => SaveSettings();
+        // Ctrl+F jumps to the search box; Ctrl+S writes the race to Assetto Corsa (as the Write button does).
+        PreviewKeyDown += (_, e) =>
+        {
+            var ctrl = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
+            if (ctrl && e.Key == Key.F)
+            {
+                SearchBox.Focus();
+                SearchBox.SelectAll();
+                e.Handled = true;
+            }
+            else if (ctrl && e.Key == Key.S && ActionBar.Visibility == Visibility.Visible && WriteButton.IsEnabled)
+            {
+                Write_Click(WriteButton, e);
+                e.Handled = true;
+            }
+        };
         // Messages from the shared importers (e.g. rate-limit waits) go to the Activity log.
         RosterLog.Info = m => Dispatcher.BeginInvoke(() => { Log(m); SetStatus(m); });
         RosterLog.Warn = m => Dispatcher.BeginInvoke(() => Log("Warning: " + m));
@@ -91,8 +108,34 @@ public partial class MainWindow : Window
         ActionText.Text = Summary();
     }
 
+    /// <summary>Reopen at the last size and position, unless that is now off every screen.</summary>
+    private void RestoreWindowBounds()
+    {
+        if (_settings.WindowWidth >= MinWidth && _settings.WindowHeight >= MinHeight)
+        {
+            Width = _settings.WindowWidth;
+            Height = _settings.WindowHeight;
+        }
+        if (_settings.WindowLeft is { } left && _settings.WindowTop is { } top
+            && left >= SystemParameters.VirtualScreenLeft - 20 && left < SystemParameters.VirtualScreenLeft + SystemParameters.VirtualScreenWidth - 100
+            && top >= SystemParameters.VirtualScreenTop - 20 && top < SystemParameters.VirtualScreenTop + SystemParameters.VirtualScreenHeight - 100)
+        {
+            WindowStartupLocation = WindowStartupLocation.Manual;
+            Left = left;
+            Top = top;
+        }
+        if (_settings.WindowMaximized) WindowState = WindowState.Maximized;
+    }
+
     private void SaveSettings()
     {
+        // RestoreBounds is the normal (un-maximised) size and position, even while maximised.
+        var bounds = RestoreBounds;
+        _settings.WindowWidth = bounds.Width;
+        _settings.WindowHeight = bounds.Height;
+        _settings.WindowLeft = bounds.Left;
+        _settings.WindowTop = bounds.Top;
+        _settings.WindowMaximized = WindowState == WindowState.Maximized;
         _settings.AiLevel = AiLevelSlider.Value;
         _settings.AiAggression = AiAggressionSlider.Value;
         _settings.RealSkill = RealSkillBox.IsChecked == true;
@@ -198,7 +241,7 @@ public partial class MainWindow : Window
         var rosters = await Task.Run(() => _ws.LoadRosters());
         _catalog = await Task.Run(() => _resolver.LoadCatalog());
 
-        var selectedId = _current?.Roster.Id;
+        var selectedId = _current?.Roster.Id ?? _settings.LastRaceId;
         _races = rosters
             .Where(r => r.Track != null && r.Entries.Count > 0)
             .OrderByDescending(r => r.Year ?? 0).ThenByDescending(r => r.Date ?? "").ThenBy(r => r.Name)
@@ -219,7 +262,11 @@ public partial class MainWindow : Window
         UpdateCount();
         SetStatus($"{_races.Count} races loaded. Checking which ones your installed content can run ...");
 
-        if (selectedId != null && _races.FirstOrDefault(r => r.Roster.Id == selectedId) is { } again) RaceList.SelectedItem = again;
+        if (selectedId != null && _races.FirstOrDefault(r => r.Roster.Id == selectedId) is { } again)
+        {
+            RaceList.SelectedItem = again;
+            RaceList.ScrollIntoView(again);
+        }
         await ComputeReadinessAsync();
     }
 
@@ -326,19 +373,57 @@ public partial class MainWindow : Window
     {
         if (_view == null) return;
         ListCountText.Text = $"{_view.Cast<object>().Count()} of {_races.Count} races";
+        UpdateFilterChips();
+    }
+
+    /// <summary>One removable chip per active filter; clicking a chip clears just that filter.</summary>
+    private void UpdateFilterChips()
+    {
+        FilterChips.Children.Clear();
+        void Chip(string text, Action clear)
+        {
+            var button = new Button
+            {
+                Content = text + "  ✕",
+                Style = (Style)FindResource("SmallButton"),
+                Margin = new Thickness(0, 0, 6, 6),
+                ToolTip = "Remove this filter",
+            };
+            button.Click += (_, _) => clear();
+            FilterChips.Children.Add(button);
+        }
+        if (SeriesBox.SelectedIndex > 0) Chip((string)SeriesBox.SelectedItem, () => SeriesBox.SelectedIndex = 0);
+        if (YearBox.SelectedIndex > 0) Chip((string)YearBox.SelectedItem, () => YearBox.SelectedIndex = 0);
+        if (_aiYearFrom != null || _aiYearTo != null)
+            Chip($"AI years {_aiYearFrom?.ToString() ?? "…"}–{_aiYearTo?.ToString() ?? "…"}", () => AiSearchClear_Click(this, new RoutedEventArgs()));
+        if (ReadyOnlyBox.IsChecked == true) Chip("Only races I can run", () => ReadyOnlyBox.IsChecked = false);
+        if (SearchBox.Text.Trim().Length > 0) Chip($"“{SearchBox.Text.Trim()}”", () => SearchBox.Clear());
     }
 
     // ================================================================== race setup
 
     private void RaceList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (RaceList.SelectedItem is RaceItem item) ShowRace(item);
+        if (RaceList.SelectedItem is not RaceItem item) return;
+        _settings.LastRaceId = item.Roster.Id;
+        ShowRace(item);
+    }
+
+    /// <summary>Enter on a race in the list opens its setup and puts the cursor in the laps box, ready to edit.</summary>
+    private void RaceList_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter || RaceList.SelectedItem is not RaceItem item) return;
+        if (!ReferenceEquals(_current, item)) ShowRace(item);
+        LapsBox.Focus();
+        LapsBox.SelectAll();
+        e.Handled = true;
     }
 
     private void ShowRace(RaceItem item)
     {
         if (_ws == null || _resolver == null) return;
         _current = item;
+        ClearUndo(); // an undo belongs to the race it was made in
         _preferredDriver = null;
         _content = _resolver.Resolve(item.Roster, _catalog);
         var c = _content;
@@ -791,10 +876,53 @@ public partial class MainWindow : Window
     private void Seat_Changed(object sender, SelectionChangedEventArgs e)
     {
         if (_updatingUi || _setup == null || SeatBox.SelectedItem is not SeatItem seat) return;
+        var before = e.RemovedItems.OfType<SeatItem>().FirstOrDefault();
+        ApplySeat(seat);
+        if (before != null)
+        {
+            SetUndo("seat change", () =>
+            {
+                _updatingUi = true;
+                try { SeatBox.SelectedItem = before; }
+                finally { _updatingUi = false; }
+                ApplySeat(before);
+                Log($"Back in the {before.Text} seat.");
+                return Task.CompletedTask;
+            });
+        }
+    }
+
+    private void ApplySeat(SeatItem seat)
+    {
+        if (_setup == null) return;
         _setup.SetPlayer(seat.Slot);
         _preferredDriver = seat.Slot.Driver;
         foreach (var row in (IEnumerable<GridRow>)GridList.ItemsSource) row.IsPlayer = row.Slot?.IsPlayer == true;
         ActionText.Text = Summary();
+    }
+
+    // ---- undo: one step, for the last seat or car change in the open race
+
+    private Func<Task>? _undo;
+
+    private void SetUndo(string what, Func<Task> revert)
+    {
+        _undo = revert;
+        UndoButton.Content = $"↶ Undo {what}";
+        UndoButton.Visibility = Visibility.Visible;
+    }
+
+    private void ClearUndo()
+    {
+        _undo = null;
+        UndoButton.Visibility = Visibility.Collapsed;
+    }
+
+    private async void Undo_Click(object sender, RoutedEventArgs e)
+    {
+        var undo = _undo;
+        ClearUndo();
+        if (undo != null) await undo();
     }
 
     private void SafetyCar_Changed(object sender, RoutedEventArgs e)
@@ -848,6 +976,7 @@ public partial class MainWindow : Window
             }
         }
         var path = RaceIniWriter.Write(_setup, _ws.RaceIniPath);
+        if (RaceIniWriter.LastBackup is { } backup) Log($"Backed up the old race.ini to {Path.GetFileName(backup)}");
         UpdateSimCastContext();
         RecordRace();
         Log($"Wrote {path}: {_current?.Name}, {_setup.Grid.Count} cars, {_setup.Laps} laps, start {_setup.TimeOfDay:hh\\:mm} local" +
@@ -1103,16 +1232,31 @@ public partial class MainWindow : Window
             ai == null ? null : (candidates, ct) => ai.PickCarAsync(aiReal, roster, aiEntry, candidates, ct),
             $"{realCar} {entry.Team} {roster.Category}") { Owner = this };
         if (w.ShowDialog() != true) return;
+        var ws = _ws;
         if (w.ClearChoice)
         {
-            if (CarChoices.Clear(_ws, roster, entry)) Log($"{realCar}: back to the automatic match.");
+            if (CarChoices.Clear(ws, roster, entry))
+            {
+                Log($"{realCar}: back to the automatic match.");
+                SetUndo($"{realCar} car", () => RevertCarChoice(ws, roster, entry, current, realCar));
+            }
         }
         else if (w.Chosen is { } chosen)
         {
-            CarChoices.Set(_ws, roster, entry, chosen.Folder);
+            CarChoices.Set(ws, roster, entry, chosen.Folder);
             Log($"{realCar}: using your installed {chosen.Folder} {scope}.");
+            SetUndo($"{realCar} car", () => RevertCarChoice(ws, roster, entry, current, realCar));
         }
         _ = ReloadCatalogAsync();
+    }
+
+    /// <summary>Put a car choice back the way it was before the last pick (null = the automatic match).</summary>
+    private async Task RevertCarChoice(Workspace ws, Roster roster, RosterEntry entry, string? before, string realCar)
+    {
+        if (before == null) CarChoices.Clear(ws, roster, entry);
+        else CarChoices.Set(ws, roster, entry, before);
+        Log($"{realCar}: undone, {(before == null ? "back to the automatic match" : $"using {before}")}.");
+        await ReloadCatalogAsync();
     }
 
     /// <summary>A menu of the other sites to search for a missing car or track.</summary>
@@ -1239,10 +1383,35 @@ public partial class MainWindow : Window
     private void LogToggle_Changed(object sender, RoutedEventArgs e)
         => LogBox.Visibility = LogToggle.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
 
+    // The whole log is kept, so "Problems only" can be switched off again.
+    private readonly List<(bool Problem, string Line)> _log = new();
+    private bool _problemsOnly;
+
     private void Log(string message)
     {
-        LogBox.AppendText($"{DateTime.Now:HH:mm:ss}  {message}{Environment.NewLine}");
+        var problem = message.StartsWith("Error", StringComparison.OrdinalIgnoreCase)
+                      || message.StartsWith("Warning", StringComparison.OrdinalIgnoreCase);
+        var line = $"{DateTime.Now:HH:mm:ss}  {message}";
+        _log.Add((problem, line));
+        if (_problemsOnly && !problem) return;
+        LogBox.AppendText(line + Environment.NewLine);
         LogBox.ScrollToEnd();
+    }
+
+    private void ProblemsToggle_Changed(object sender, RoutedEventArgs e)
+    {
+        _problemsOnly = ProblemsToggle.IsChecked == true;
+        LogBox.Clear();
+        foreach (var (problem, line) in _log)
+            if (!_problemsOnly || problem) LogBox.AppendText(line + Environment.NewLine);
+        LogBox.ScrollToEnd();
+    }
+
+    private void CopyLog_Click(object sender, RoutedEventArgs e)
+    {
+        if (LogBox.Text.Length == 0) return;
+        Clipboard.SetText(LogBox.Text);
+        SetStatus("Activity log copied to the clipboard.");
     }
 
     private void SetStatus(string message) => StatusText.Text = message;

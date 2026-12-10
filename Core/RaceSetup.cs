@@ -380,6 +380,9 @@ public static class RaceIniWriter
     /// </summary>
     public static RaceSlot UserCar(RaceSetup setup) => setup.Player;
 
+    /// <summary>The backup made by the last Write (null when there was no race.ini to back up).</summary>
+    public static string? LastBackup { get; private set; }
+
     public static string Write(RaceSetup setup, string racePath)
     {
         var ini = File.Exists(racePath) ? IniDocument.Load(racePath) : new IniDocument();
@@ -388,8 +391,13 @@ public static class RaceIniWriter
         var (myName, myNation) = OwnName(ini);
         var ownName = !string.IsNullOrWhiteSpace(setup.PlayerName) ? setup.PlayerName!.Trim() : myName ?? "Player";
 
+        // Milliseconds in the name, so two writes in the same second can't overwrite the first backup.
+        LastBackup = null;
         if (File.Exists(racePath))
-            File.Copy(racePath, $"{racePath}.{DateTime.Now:yyyyMMdd-HHmmss}.bak", overwrite: true);
+        {
+            LastBackup = $"{racePath}.{DateTime.Now:yyyyMMdd-HHmmss-fff}.bak";
+            File.Copy(racePath, LastBackup, overwrite: true);
+        }
 
         ini.RemoveSections(s => s.StartsWith("CAR_", StringComparison.OrdinalIgnoreCase)
                                 || s.StartsWith("SESSION_", StringComparison.OrdinalIgnoreCase)

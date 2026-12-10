@@ -119,10 +119,11 @@
                                     VerticalAlignment="Top"/>
                             <TextBlock x:Name="AiSearchText" FontSize="11" Foreground="{StaticResource Warn}" TextWrapping="Wrap"/>
                         </DockPanel>
+                        <WrapPanel x:Name="FilterChips" Margin="0,8,0,0"/>
                         <TextBlock x:Name="ListCountText" Foreground="{StaticResource Muted}" FontSize="11" Margin="2,10,0,8"/>
                         <Border Height="1" Background="{StaticResource Line}" Margin="-14,0,-14,6"/>
                     </StackPanel>
-                    <ListBox x:Name="RaceList" BorderThickness="0" SelectionChanged="RaceList_SelectionChanged"
+                    <ListBox x:Name="RaceList" BorderThickness="0" SelectionChanged="RaceList_SelectionChanged" KeyDown="RaceList_KeyDown"
                              VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
                              ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                         <ListBox.ItemTemplate>
@@ -510,6 +511,8 @@
                 <!-- Action bar -->
                 <Border x:Name="ActionBar" Grid.Row="1" Style="{StaticResource CardBorder}" Visibility="Collapsed" Padding="18,12" Margin="0,4,10,18">
                     <DockPanel>
+                        <Button x:Name="UndoButton" DockPanel.Dock="Left" Content="Undo" Style="{StaticResource SmallButton}" Margin="0,0,12,0"
+                                Visibility="Collapsed" Click="Undo_Click" ToolTip="Undo the last seat or car change in this race"/>
                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                             <Button x:Name="WriteButton" Content="Write to Assetto Corsa" Click="Write_Click"
                                     ToolTip="Write this race into Documents\Assetto Corsa\cfg\race.ini (backed up first)"/>
@@ -535,9 +538,14 @@
                                TextTrimming="CharacterEllipsis" MaxWidth="560" Margin="12,0,4,0"/>
                     <Button DockPanel.Dock="Right" Content="✦ Ask AI about this" Style="{StaticResource GhostButton}" Click="AskAiLog_Click"
                             ToolTip="Ask the AI to explain the activity log (errors, warnings) and what to do"/>
+                    <Button DockPanel.Dock="Right" Content="Copy" Style="{StaticResource SmallButton}" Click="CopyLog_Click"
+                            ToolTip="Copy the activity log (as shown) to the clipboard, for a bug report"/>
                     <Button x:Name="CancelButton" DockPanel.Dock="Right" Content="Cancel" Style="{StaticResource SmallButton}" Visibility="Collapsed" Click="Cancel_Click"/>
                     <ToggleButton x:Name="LogToggle" Content="Activity" Style="{StaticResource ChipToggle}" Checked="LogToggle_Changed" Unchecked="LogToggle_Changed"
                                   HorizontalAlignment="Left"/>
+                    <ToggleButton x:Name="ProblemsToggle" Content="Problems only" Style="{StaticResource ChipToggle}" Margin="8,0,0,0"
+                                  Checked="ProblemsToggle_Changed" Unchecked="ProblemsToggle_Changed" HorizontalAlignment="Left"
+                                  ToolTip="Show only errors and warnings in the activity log"/>
                     <TextBlock x:Name="StatusText" VerticalAlignment="Center" Margin="10,0" TextTrimming="CharacterEllipsis" Foreground="{StaticResource Muted}"/>
                 </DockPanel>
                 <TextBox x:Name="LogBox" Height="160" Margin="0,6,0,6" IsReadOnly="True" FontFamily="Cascadia Mono, Consolas" FontSize="12"

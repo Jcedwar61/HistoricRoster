@@ -111,6 +111,18 @@ public partial class MainWindow
     private void SearchBox_KeyDown(object sender, KeyEventArgs e)
     {
         if (e.Key == Key.Enter && (Keyboard.Modifiers & ModifierKeys.Control) != 0) AiSearch_Click(sender, e);
+        else if (e.Key == Key.Escape && SearchBox.Text.Length > 0)
+        {
+            SearchBox.Clear();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Down && RaceList.HasItems)
+        {
+            // Down from the search box moves into the race list (the arrow keys then move through it).
+            if (RaceList.SelectedIndex < 0) RaceList.SelectedIndex = 0;
+            RaceList.Focus();
+            e.Handled = true;
+        }
     }
 
     private async void AiSearch_Click(object sender, RoutedEventArgs e)
