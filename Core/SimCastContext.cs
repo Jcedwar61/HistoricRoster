@@ -8,11 +8,11 @@ namespace HistoricRosterPlugin;
 /// <summary>
 /// Writes %APPDATA%\SimCast\race_context.json when a race is written, so SimCast's commentary booth knows the real
 /// race behind it: the event, the real grid and result, the real race-day conditions. Only when SimCast is installed
-/// (its settings folder exists). The format is described in HistoricRosterPlugin/SIMCAST_INTEGRATION.md (schema 1).
+/// (its settings folder exists). The format is described in HistoricRosterPlugin/SIMCAST_INTEGRATION.md (schema 2).
 /// </summary>
 public static class SimCastContext
 {
-    public const int Schema = 1;
+    public const int Schema = 2;
 
     public static string Folder => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SimCast");
@@ -134,7 +134,6 @@ public static class SimCastContext
                     RaceWeekend.PracticeQualifyingAndRace => new() { "practice", "qualify", "race" },
                     _ => new() { "race" },
                 },
-                Watch = s.Watch,
             },
             Event = new EventPart
             {
@@ -158,7 +157,6 @@ public static class SimCastContext
                 Night = c.IsNight,
                 Summary = c.Describe(),
             },
-            Player = new PlayerPart { CarIndex = 0, SeatDriver = cars[0].Car.Entry.Driver },
             Grid = cars.Select((slot, i) => (slot, i)).Where(x => !x.slot.IsSafetyCar).Select(x =>
             {
                 var e = x.slot.Car.Entry;
@@ -173,7 +171,6 @@ public static class SimCastContext
                     Car = e.Car,
                     AcModel = x.slot.Car.Model,
                     Class = multi ? RaceClasses.Of(e) : null,
-                    StandInFor = x.slot.IsStandIn ? e.Car : null,
                     RealGrid = e.GridPosition,
                     RealPos = e.Position,
                     RealStatus = e.Status,
@@ -187,7 +184,6 @@ public static class SimCastContext
                 RealGrid = m.Entry.GridPosition,
                 RealPos = m.Entry.Position,
             }).ToList(),
-            SourceNote = r.Source,
         };
     }
 
@@ -200,10 +196,8 @@ public static class SimCastContext
         public AcPart Ac { get; set; } = new();
         public EventPart Event { get; set; } = new();
         public ConditionsPart? RealConditions { get; set; }
-        public PlayerPart Player { get; set; } = new();
         public List<CarPart> Grid { get; set; } = new();
         public List<LeftOutPart> NotRacing { get; set; } = new();
-        public string? SourceNote { get; set; }
     }
 
     public class AcPart
@@ -212,7 +206,6 @@ public static class SimCastContext
         public string Layout { get; set; } = "";
         public int RaceLaps { get; set; }
         public List<string> Sessions { get; set; } = new();
-        public bool Watch { get; set; }
     }
 
     public class EventPart
@@ -239,12 +232,6 @@ public static class SimCastContext
         public string Summary { get; set; } = "";
     }
 
-    public class PlayerPart
-    {
-        public int CarIndex { get; set; }
-        public string SeatDriver { get; set; } = "";
-    }
-
     public class CarPart
     {
         public int CarIndex { get; set; }
@@ -255,7 +242,6 @@ public static class SimCastContext
         public string? Car { get; set; }
         public string? AcModel { get; set; }
         public string? Class { get; set; }
-        public string? StandInFor { get; set; }
         public int? RealGrid { get; set; }
         public int? RealPos { get; set; }
         public string? RealStatus { get; set; }

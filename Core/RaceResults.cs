@@ -39,8 +39,6 @@ public class LastRace
     /// <summary>race_out.json time already shown, so a result is reported once.</summary>
     public DateTime? HandledResultUtc { get; set; }
     public string? SeasonKey { get; set; }
-    /// <summary>An AI-only race you watched: no row is "you" and it never counts for a season.</summary>
-    public bool Watched { get; set; }
 
     public static string FilePath => AppData.PathOf("last_race.json");
     public static LastRace? Load() => AppData.Load<LastRace>(FilePath);
@@ -51,11 +49,10 @@ public class LastRace
         RosterId = setup.Roster.Id,
         RosterName = setup.Roster.Name,
         TrackFolder = setup.Track.Folder ?? "",
-        PlayerSeat = RaceIniWriter.UserCar(setup).Driver, // CAR_0 (in a watched race, the best real finisher)
+        PlayerSeat = RaceIniWriter.UserCar(setup).Driver, // CAR_0 (your seat)
         PlayerName = string.IsNullOrWhiteSpace(setup.PlayerName) ? null : setup.PlayerName.Trim(),
         WrittenUtc = DateTime.UtcNow,
-        SeasonKey = setup.Watch ? null : seasonKey,
-        Watched = setup.Watch,
+        SeasonKey = seasonKey,
     };
 }
 
@@ -95,18 +92,6 @@ public record RaceComparison(LastRace Race, DateTime ResultUtc, IReadOnlyList<Re
     {
         get
         {
-            if (Race.Watched)
-            {
-                var winner = Rows.FirstOrDefault(r => r.YourRacePosition == 1);
-                var realWinner = Rows.FirstOrDefault(r => r.RealPosition == 1);
-                if (winner != null && IsMultiClass)
-                    return $"{Race.RosterName} (AI race): " + string.Join("; ", ClassWinners.Where(c => c.Winner != null).Select(c =>
-                        $"{c.Class}: {c.Winner!.Driver} won" + (c.RealWinner == null ? "" : c.RealWinner.Driver == c.Winner.Driver ? " (as in the real race)" : $" (real: {c.RealWinner.Driver})"))) + ".";
-                return winner == null
-                    ? $"{Race.RosterName} (AI race): no finishing order in the result."
-                    : $"{Race.RosterName} (AI race): {winner.Driver} won" +
-                      (realWinner == null ? "." : realWinner.Driver == winner.Driver ? ", as in the real race." : $"; the real winner was {realWinner.Driver}.");
-            }
             var p = Player;
             if (p?.YourRacePosition == null) return $"{Race.RosterName}: no finishing order for you in the result.";
             if (p.Class != null)
@@ -184,8 +169,8 @@ public static class RaceOutReader
         var rows = new List<ResultRow>();
         for (var car = 0; car < names.Count; car++)
         {
-            // Car 0 is the seat you picked; in a watched race the AI drove it, so it isn't "you".
-            var isPlayer = car == 0 && !race.Watched;
+            // Car 0 is the seat you picked.
+            var isPlayer = car == 0;
             var driver = car == 0 ? race.PlayerSeat : names[car];
             if (!isPlayer && !byName.ContainsKey(driver)) continue; // e.g. the Safety Car
             byName.TryGetValue(driver, out var e);

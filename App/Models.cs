@@ -57,7 +57,7 @@ public class GridRow : Observable
     public string Position { get; init; } = "";
     public string Number => Car.Entry.Number is { Length: > 0 } n ? "#" + n : "";
     /// <summary>Your name in your seat ("Jim (replaces Button)"), else the real driver.</summary>
-    public string Driver => Slot != null && IsPlayer && Setup != null && !Setup.Watch && !string.IsNullOrWhiteSpace(Setup.PlayerName)
+    public string Driver => Slot != null && IsPlayer && Setup != null && !string.IsNullOrWhiteSpace(Setup.PlayerName)
         ? $"{Setup.NameOf(Slot)}  (replaces {Slot.Driver})"
         : Slot?.Driver ?? Car.Entry.Driver;
     public void RefreshName() => Changed(nameof(Driver));
@@ -79,17 +79,14 @@ public class GridRow : Observable
         : "";
 
     /// <summary>This AI driver's level ("" for you and the Safety Car).</summary>
-    public string AiText => Slot == null || Slot.IsSafetyCar || Setup == null || (IsPlayer && !Setup.Watch) ? "" : $"{Setup.LevelOf(Slot):0.#}";
+    public string AiText => Slot == null || Slot.IsSafetyCar || Setup == null || IsPlayer ? "" : $"{Setup.LevelOf(Slot):0.#}";
     public void RefreshAi() => Changed(nameof(AiText));
-    /// <summary>After watch-only is switched: your seat's name, status and AI level change.</summary>
-    public void RefreshWatch() { Changed(nameof(Driver)); Changed(nameof(Status)); Changed(nameof(AiText)); }
 
     private bool _isPlayer;
     public bool IsPlayer { get => _isPlayer; set { _isPlayer = value; Changed(); Changed(nameof(RowBrush)); Changed(nameof(Status)); Changed(nameof(AiText)); Changed(nameof(Driver)); } }
 
     public bool OnGrid => Slot != null;
     public string Status => Slot?.IsSafetyCar == true ? "Safety Car"
-        : IsPlayer && Setup?.Watch == true ? (IsStandIn ? "AI · camera (stand-in)" : "AI · camera")
         : IsPlayer ? (IsStandIn ? "YOU (stand-in)" : "YOU")
         : IsStandIn ? "Stand-in"
         : OnGrid ? "AI"
@@ -199,8 +196,6 @@ public class AppSettings
     public string? FavoriteDriver { get; set; }
     /// <summary>Your driver name: replaces the real driver of the seat you take. Null = read from AC's race.ini.</summary>
     public string? PlayerName { get; set; }
-    /// <summary>Watch an AI-only race instead of driving.</summary>
-    public bool Watch { get; set; }
     public bool ReadyOnly { get; set; } = true;
     /// <summary>Write the real race's details for SimCast's commentary (only when SimCast is installed).</summary>
     public bool SimCastContext { get; set; } = true;
@@ -208,6 +203,14 @@ public class AppSettings
     public bool StartSimCast { get; set; }
     /// <summary>OpenAI / DeepSeek: keys (encrypted), models and which features use them.</summary>
     public AiSettings Ai { get; set; } = new();
+    /// <summary>Main window size and position, so it reopens where it was left.</summary>
+    public double WindowWidth { get; set; } = 1400;
+    public double WindowHeight { get; set; } = 900;
+    public double? WindowLeft { get; set; }
+    public double? WindowTop { get; set; }
+    public bool WindowMaximized { get; set; }
+    /// <summary>The race that was open last, so the app reopens on it.</summary>
+    public string? LastRaceId { get; set; }
     /// <summary>0 in files written before versioning (the property is missing there), so they get migrated.</summary>
     public int SettingsVersion { get; set; }
 

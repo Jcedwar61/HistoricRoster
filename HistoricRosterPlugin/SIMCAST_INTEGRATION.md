@@ -33,13 +33,16 @@ Sections 2 and 3 below are the original design sketch; the shipped code is the f
   - the sim is Assetto Corsa
   - `ac.track` matches the AC track folder (the static page's `track`, before SimCast adds ` (layout)`)
   - `written_utc` is less than 12 hours old
-  - `schema` is a version SimCast knows
+  - `schema` is a version SimCast knows (currently 2)
 
-**Schema v1**
+**Schema v2**
+
+Schema 2: removed `player`, grid `stand_in_for` and `source_note`. Older SimCast versions that
+read schema 1 must not be expected to read schema 2 files.
 
 ```jsonc
 {
-  "schema": 1,
+  "schema": 2,
   "source": "Historic Roster",
   "app_version": "x.y.z",
   "written_utc": "2026-11-25T19:02:11Z",
@@ -48,8 +51,7 @@ Sections 2 and 3 below are the original design sketch; the shipped code is the f
     "track": "ks_monza66",          // race.ini [RACE] TRACK, matched against SimCast's frame
     "layout": "",                   // CONFIG_TRACK
     "race_laps": 26,                // laps in this sim race
-    "sessions": ["race"],           // or ["qualify","race"], ["practice","qualify","race"]
-    "watch": false                  // true = the player is watching, the in-game app drives
+    "sessions": ["race"]            // or ["qualify","race"], ["practice","qualify","race"]
   },
 
   "event": {
@@ -74,11 +76,6 @@ Sections 2 and 3 below are the original design sketch; the shipped code is the f
     "summary": "clear, 24 °C, start 14:00 local"
   },
 
-  "player": {
-    "car_index": 0,                 // race.ini CAR_0 is always the player
-    "seat_driver": "Michael Schumacher"  // the real driver whose seat the player took
-  },
-
   "grid": [                         // every car in race.ini except the Safety Car, by CAR_n index
     {
       "car_index": 1,               // = AC car id = CrewChiefEx slot: the primary match key
@@ -89,7 +86,6 @@ Sections 2 and 3 below are the original design sketch; the shipped code is the f
       "car": "Renault R26",         // always the real car's name
       "ac_model": "rss_formula_hybrid_2006",  // the AC car folder actually driven
       "class": null,                // only in multiclass races
-      "stand_in_for": null,         // real car name when an installed car stands in
       "real_grid": 10,
       "real_pos": null,             // null = didn't finish
       "real_status": "Engine",
@@ -99,17 +95,14 @@ Sections 2 and 3 below are the original design sketch; the shipped code is the f
 
   "not_racing": [                   // real entries left out (car not installed)
     { "driver": "Christijan Albers", "team": "MF1", "real_grid": 19, "real_pos": 17 }
-  ],
-
-  "source_note": "Wikipedia / Jolpica"
+  ]
 }
 ```
 
 Every key is always present (null when unknown); `app_version` is the program's version.
 
 Notes:
-- **Match cars by `car_index`, then by folded name.** The player's car carries the player's own name in race.ini,
-  not the real driver's, so a name-only match would miss it.
+- **Match cars by `car_index`, then by folded name.** `car_index` is the primary key; the name is the fallback.
 - The schema has no free text an AI would read as instructions. The only text fields are names and the
   conditions summary. SimCast quotes them as data.
 - Later (v1.1, optional): `season` with `{name, round, standings_before: [{driver, points}]}` from `Core/Season.cs`.
@@ -121,7 +114,7 @@ Notes:
 - The format is a fixed contract. Adding fields is fine (SimCast ignores unknown ones, and tests this). Renaming,
   removing or changing the meaning of a field means raising `schema`, which older SimCast versions then ignore.
 - SimCast's `tools/tests/fixtures/historic_roster_context_v1.json` is a file written by Historic Roster's own writer.
-  SimCast's tests load it, so a future SimCast that can't read schema 1 any more fails its tests. Don't edit the
+  SimCast's tests load it, so a future SimCast that can't read schema 2 any more fails its tests. Don't edit the
   fixture to make a test pass.
 
 ---
@@ -147,18 +140,16 @@ public static class SimCastContext
             cars.AddRange(s.Grid.Where(c => !c.IsPlayer).OrderBy(c => c.IsSafetyCar ? 1 : 0).ThenBy(c => c.GridPosition));
             var doc = new
             {
-                schema = 1, source = "Historic Roster", written_utc = DateTime.UtcNow,
+                schema = 2, source = "Historic Roster", written_utc = DateTime.UtcNow,
                 ac = new { track = s.Track.Folder, layout = s.Track.Layout ?? "", race_laps = s.Laps,
-                           sessions = Sessions(s.Weekend), watch = s.Watch },
+                           sessions = Sessions(s.Weekend) },
                 @event = new { name = s.Roster.Name, series = s.Roster.Series, category = s.Roster.Category,
                                year = s.Roster.Year, date = s.Roster.Date, circuit = s.Roster.Track?.Name,
                                locality = s.Roster.Track?.Locality, real_laps = RaceDistance.RealLaps(s.Roster),
                                multiclass = s.IsMultiClass, classes = RaceClasses.Ordered(...) },
                 conditions = ...,   // from the RealConditions result already applied to s
-                player = new { car_index = 0, seat_driver = s.Player.Car.Entry.Driver },
                 grid = cars.Select((c, i) => (c, i)).Where(x => !x.c.IsSafetyCar).Select(x => new {
                     car_index = x.i, driver = x.c.Car.Entry.Driver, team = x.c.Car.Entry.Team, ...,
-                    stand_in_for = x.c.RealCar?.Entry.Car,
                     real_grid = x.c.Car.Entry.GridPosition, real_pos = x.c.Car.Entry.Position,
                     real_status = x.c.Car.Entry.Status, real_laps = x.c.Car.Entry.Laps }),
                 not_racing = s.LeftOut.Select(...),
@@ -206,7 +197,7 @@ class RaceContext:
     def load(frame):
         """The Historic Roster context for this session, or None."""
         if frame.game != "AC": return None
-        # read, check schema == 1, written_utc fresh, ac.track == frame's track folder
+        # read, check schema == 2, written_utc fresh, ac.track == frame's track folder
     def entry(self, car):      # by car index, then by folded name
     def real_winner(self): ...
     def real_podium(self): ...
@@ -221,20 +212,16 @@ Load it in `RaceTracker.reset()` (`race.py:124`, already called on every new ses
   ```
   REAL RACE (history; may be quoted as history, never as what is happening now):
   2006 Italian Grand Prix, Monza, 10 Sep 2006, 53 laps. Real winner: Michael Schumacher (Ferrari) from P2.
-  Viewer's driver is in Michael Schumacher's seat (real: started P2, won).
   ```
-  Then per standing row, add to `notes`: `real: P2 -> won` / `real: P10 -> retired (Engine)`. And
-  `stand-in for <car>` where that applies, so the booth doesn't call the wrong car.
+  Then per standing row, add to `notes`: `real: P2 -> won` / `real: P10 -> retired (Engine)`.
 - `SYSTEM` hard rules: replace "never invent ... history" with "History may only come from REAL RACE. Say it in
   the past tense, and never present it as what is happening in this race."
 - `intro_task`: when there's history, "welcome viewers to the {event} at {circuit}, {date}", and the analyst sets
   up the real story.
-- `wrap_task`: compare the result to the real one: who beat history, the viewer's driver vs their real result.
+- `wrap_task`: compare the result to the real one: who beat history.
 
 **Instant lines (`writer.py`, no AI key needed):** a small set, for example:
 - intro: "Welcome to Monza, the Italian Grand Prix of 2006."
-- the player's car passes its real finishing position late in the race: "Schumacher's seat is ahead of where
-  history put it!"
 - finish: "In 2006 this one went to Schumacher. Today it's Alonso."
 
 **Spoilers setting:** `Settings → Commentary → Real results`:
@@ -252,7 +239,7 @@ so the player can see the booth has it.
 
 ## 4. Test plan
 - Historic Roster: a unit test that the `car_index` in the context equals the CAR_n index in the race.ini
-  written by the same setup (watch and normal, multiclass, with Safety Car and stand-ins).
+  written by the same setup (multiclass, with Safety Car).
 - SimCast: `--demo` with a fixture `race_context.json` and AC track id. Check the brief includes REAL RACE. Check a
   stale or mismatched file is ignored. Check spoiler modes.
 - End to end: start a race from Historic Roster with SimCast running and CrewChiefEx on, and listen for the intro

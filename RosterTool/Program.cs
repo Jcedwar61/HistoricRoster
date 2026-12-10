@@ -100,7 +100,7 @@ int Help()
           get <items.json>                     Same as install, for a list sent by the in-game app
           race <roster id> [--as <driver> | --grid <position>]  Offline race vs AI: writes Documents\Assetto Corsa\cfg\race.ini
                     [--name "Your Name"]            your name replaces that driver (default: the name in race.ini)
-                    [--watch]                       AI drives every car (needs CSP + install-app); --as/--grid = camera start
+                    [--as name / --grid n]          pick your seat by driver name or grid position
                     [--laps n] [--ai-level 95] [--safety-car] [--weekend] [--launch]
                     [--cm]                          also save it as a Content Manager Quick Drive preset
                     [--distance 25|50|100]          share of the real race distance
@@ -250,12 +250,6 @@ int Race()
         setup.SetPlayer(setup.Grid.FirstOrDefault(s => !s.IsSafetyCar && s.GridPosition == gridPos)
                         ?? throw new InvalidOperationException($"No car starts from P{gridPos} (the grid has {setup.Grid.Count} installed cars)."));
     if (cli.Get("name") is { } myName) setup.PlayerName = myName;
-    if (cli.Has("watch"))
-    {
-        if (!apps.CanWatch)
-            throw new InvalidOperationException("Watching an AI race needs Custom Shaders Patch and the Historic Roster in-game app (RosterTool install-app).");
-        setup.Watch = true;
-    }
     if (cli.GetInt("laps") is { } laps) setup.Laps = laps;
     if (cli.GetInt("ai-level") is { } ai) setup.AiLevel = ai;
     if (cli.GetInt("distance") is { } pct) setup.Laps = RaceSetup.LapsFor(roster, pct);
@@ -299,10 +293,6 @@ int Race()
         Console.WriteLine($"SimCast race context written to {ctx}.");
     Console.WriteLine($"Wrote {path}:{roster.Name} at {setup.Track.Folder}{(setup.Track.Layout != null ? "/" + setup.Track.Layout : "")}, " +
                       $"{setup.Grid.Count} cars, {setup.Laps} laps, start {setup.TimeOfDay:hh\\:mm} local{(setup.RaceDate != null ? $" on {setup.RaceDate:d MMM yyyy}" : "")}.");
-    if (setup.Watch)
-        Console.WriteLine($"AI race to watch: the AI drives every car. The camera starts on {setup.Player.Driver} (P{setup.Player.GridPosition}); " +
-                          "use the Historic Roster app window in game to follow other cars.");
-    else
         Console.WriteLine($"{(string.IsNullOrWhiteSpace(setup.PlayerName) ? "You" : setup.PlayerName)} replace{(string.IsNullOrWhiteSpace(setup.PlayerName) ? "" : "s")} " +
                           $"{setup.Player.Driver} in the {setup.Player.Car.Entry.Car} ({setup.Player.Car.Model}) from P{setup.Player.GridPosition}.");
     foreach (var s in setup.Grid.Where(s => s.IsStandIn))
