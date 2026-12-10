@@ -24,7 +24,7 @@ database at `rosters/historic_rosters_db.json` (made with RosterTool), then run
 Contents:
 
 - The Historic Roster program
-- AI help (OpenAI and DeepSeek)
+- AI help (OpenAI, DeepSeek and Claude)
 - Live commentary with SimCast
 - The grid and the Safety Car: all built in
 
@@ -167,15 +167,17 @@ finishing position against your driver's real result, and every driver's places 
 lost. This works for races started here and from Content Manager presets made here.
 
 The **Activity** bar at the bottom shows progress and a log. Problems are written to
-`%APPDATA%\HistoricRoster\error.log`.
+`%APPDATA%\HistoricRoster\error.log`. **Problems only** shows just the errors and warnings, and **Copy** copies the log for a bug report.
 
-## AI help (OpenAI and DeepSeek)
+**Keyboard and small conveniences.** Ctrl+F jumps to the search box, and Down from it moves into the race list. Enter on a race opens its setup with the laps box ready to edit. Ctrl+S writes the race to Assetto Corsa, the same as **Write to Assetto Corsa**. **Undo** (in the action bar under the setup) reverts the last seat change or car pick in the open race. Each active filter shows as a chip above the list; click a chip to remove that filter. The window's size and position, and the last race you had open, are remembered.
 
-Optional. Add an API key in **AI settings** (top bar): an OpenAI key, a DeepSeek key, or both. Pick the
+## AI help (OpenAI, DeepSeek and Claude)
+
+Optional. Add an API key in **AI settings** (top bar): an OpenAI key, a DeepSeek key, an Anthropic (Claude) key, or several. Pick the
 model (**List models** shows what your account offers, **Test** checks the key) and which service to use
 first; with *If it fails or has no key, use the other service* on, a failed request goes to the other one.
 Keys are stored encrypted for your Windows user in `settings.json`; the `OPENAI_API_KEY` and
-`DEEPSEEK_API_KEY` environment variables work too. Any OpenAI-compatible address can be set under *Address*.
+`DEEPSEEK_API_KEY` and `ANTHROPIC_API_KEY` environment variables work too. Any OpenAI-compatible address can be set under *Address*.
 
 What the AI does:
 
