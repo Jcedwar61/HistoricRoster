@@ -67,6 +67,8 @@ public static class TrackChoices
     private static ContentCatalog Read(Workspace ws)
     {
         var path = PathIn(ws);
-        return File.Exists(path) ? JsonSerializer.Deserialize<ContentCatalog>(File.ReadAllText(path), RosterJson.Options) ?? new() : new();
+        var picks = File.Exists(path) ? JsonSerializer.Deserialize<ContentCatalog>(File.ReadAllText(path), RosterJson.Options) ?? new() : new();
+        picks.Tracks.ForEach(ContentResolver.RoadCourse);
+        return picks;
     }
 }

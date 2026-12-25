@@ -217,7 +217,9 @@ public static class DatabaseBuilder
                 if (ev.Category(y) == "NASCAR" && y >= NascarImporter.FirstYear
                     && (o.Series.Contains("nascar") || db.Rosters.Any(r => r.Year == y && r.Id.StartsWith("nascar-")))) continue;
                 var id = RosterIds.Slugify($"{ev.Key}-{y}");
-                if (!o.Refresh && (db.Contains(id) || skip.Contains(id))) continue;
+                // Earlier versions took the start numbers of some NASCAR races for the cars: those are read once more.
+                var noCars = ev.Category(y) == "NASCAR" && db.Rosters.Any(r => r.Id == id && r.Entries.All(e => e.Car == null)) && skip.Add("makes:" + id);
+                if (!o.Refresh && !noCars && (db.Contains(id) || skip.Contains(id))) continue;
                 if (db.Rosters.Any(r => r.Id == id && FromImsa(r))) continue; // IMSA's official results are better
                 try
                 {
@@ -226,7 +228,7 @@ public static class DatabaseBuilder
                     else if (y < DateTime.UtcNow.Year) skip.Add(id); // this year's may still appear
                 }
                 catch (OperationCanceledException) { throw; }
-                catch (Exception ex) { failures++; log.Report($"  {ev.Key} {y}: {ex.Message}"); }
+                catch (Exception ex) { failures++; skip.Remove("makes:" + id); log.Report($"  {ev.Key} {y}: {ex.Message}"); }
                 await Task.Delay(200, ct);
             }
             log.Report(got > 0 ? $"{ev.Series}: {got} new events" : $"{ev.Series}: up to date");
@@ -438,8 +440,9 @@ public static class LibraryScanner
     public const string CatalogFile = "content_catalog.installed.json";
 
     /// <summary>Bumped when the matching logic changes, so the next start re-scans even if no folder changed.</summary>
-    private const int ScanVersion = 8; // 3: Ram trucks matched as "RAM"; 4: trucks and Cup cars kept apart; 5: IMSA, IndyCar, DTM, GT4, TCR, Group C;
-                                       // 6: more F1 teams, F1 chassis codes over seasons, folder words, a season earlier, GT1/GT2 kept apart; 7: "DTM" in a car's name isn't the car
+    private const int ScanVersion = 9; // 3: Ram trucks matched as "RAM"; 4: trucks and Cup cars kept apart; 5: IMSA, IndyCar, DTM, GT4, TCR, Group C;
+                                       // 6: more F1 teams, F1 chassis codes over seasons, folder words, a season earlier, GT1/GT2 kept apart; 7: "DTM" in a car's name isn't the car;
+                                       // 9: circuits by their own name, IndyCars only in IndyCar
     private const string StampFile = "_library_scan.json";
 
     private record ScanStamp(string ContentFolder, DateTime CarsUtc, DateTime TracksUtc, int Cars, int Tracks, DateTime RacesUtc, int Version);
@@ -540,7 +543,8 @@ public static class LibraryScanner
                 rules.Add(new CarRule
                 {
                     // Classes differ between series (GT3 = GTD = SP9 ...), so the model words do the matching, not the category.
-                    Category = car.Category == "Supercars" ? "Supercars" : null,
+                    // An IndyCar is only that: the "Lola" and "Penske" of 1998 aren't Lola's Le Mans cars or Penske's stock cars.
+                    Category = car.Category is "Supercars" or "IndyCar" ? car.Category : null,
                     // Mods are often named after the season after the car's first ("BMW M Hybrid V8 LMDh 2024"
                     // raced from 2023), so from the season before.
                     YearFrom = car.Year - 1, YearTo = car.Year + 5,

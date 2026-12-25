@@ -48,6 +48,9 @@ public class RosterDatabase
                 var series = WikiSeasonImporter.Series.First(s => s.Key == (r.Id.StartsWith("cart-", StringComparison.Ordinal) ? "cart" : "indycar"));
                 foreach (var e in r.Entries) (e.Number, e.Car) = (e.Number ?? e.Car?.TrimStart('#'), series.DefaultCar?.Invoke(r.Year ?? 0));
             }
+            if (r.Category == "NASCAR")
+                foreach (var e in r.Entries) // "1996 88"
+                    if (e.Car != null && Regex.Match(e.Car, @"^(?:19|20)\d\d #?(\d{1,3})$") is { Success: true } start) (e.Number, e.Car) = (e.Number ?? start.Groups[1].Value, null);
             if (r.Category is not ("NASCAR" or "IndyCar")) continue;
 
             // Tables of qualifying races come one after the other, each from its own winner on.
@@ -65,6 +68,9 @@ public class RosterDatabase
             var twice = r.Entries.GroupBy(e => (e.Driver, e.Number)).Where(g => g.Count() > 1)
                 .SelectMany(g => g.OrderByDescending(e => e.Laps ?? 0).Skip(1)).ToHashSet();
             if (twice.Count > 0) r.Entries.RemoveAll(twice.Contains);
+            // Failed to qualify in one car, then raced another: only the one raced.
+            var raced = r.Entries.Where(e => e.Position != null).Select(e => e.Driver).ToHashSet();
+            r.Entries.RemoveAll(e => e.Position == null && e.GridPosition == null && e.Laps is null or 0 && raced.Contains(e.Driver));
         }
 
         var drop = new HashSet<Roster>();
@@ -125,7 +131,7 @@ public class RosterDatabase
     /// countries ("Paul Tracy (CAN)") and footnote signs. Real names behind an alias ("John Winter" (Louis Krages)) stay.
     /// </summary>
     public static string WithoutMarks(string drivers)
-        => Regex.Replace(drivers, @"(\s*\((i|[A-Z]{1,3}|Brazil|Canada|Italy|Japan|Mexico)\)\d?|\s*[*†‡#^])+(?=\s*(/|$))", "", RegexOptions.CultureInvariant).Trim();
+        => Regex.Replace(drivers, @"(\s*\((i|[A-Z]{1,3}|Brazil|Canada|Italy|Japan|Mexico)\)\d?|\s*[*†‡#^]|\s+W\s?\d?(?!\p{L})|(?<=\p{L}{3})\d{1,2})+(?=\s*(/|$))", "", RegexOptions.CultureInvariant).Trim();
 
     /// <summary>The id versions up to 1.14 gave this race when its name has an accent ("s-o-paulo"), else its id.</summary>
     public static string OldId(Roster r)

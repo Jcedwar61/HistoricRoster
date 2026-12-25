@@ -192,7 +192,10 @@ public static class CarMakes
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, HashSet<string>> Known = new();
 
     private static HashSet<string> Of(string? car)
-        => Known.GetOrAdd(car ?? "", c => TextFold.Fold(c).Split(new[] { ' ', '_', '-', '/', '(', ')', '.' }, StringSplitOptions.RemoveEmptyEntries).Where(Makes.Contains).ToHashSet());
+        => Known.GetOrAdd(car ?? "", c => TextFold.Fold(c).Split(new[] { ' ', '_', '-', '/', '(', ')', '.' }, StringSplitOptions.RemoveEmptyEntries).Select(w => Models.GetValueOrDefault(w, w)).Where(Makes.Contains).ToHashSet());
+
+    /// <summary>Models that say the make by themselves ("AKR Supercars BA Falcon").</summary>
+    private static readonly Dictionary<string, string> Models = new() { ["falcon"] = "ford", ["mustang"] = "ford", ["commodore"] = "holden", ["camaro"] = "chevrolet", ["altima"] = "nissan" };
 
     public static bool Share(string? a, string? b) => Of(a).Overlaps(Of(b));
 
@@ -207,7 +210,7 @@ public static class CarMakes
 
 public class TrackRule
 {
-    /// <summary>Case-insensitive substrings matched against the roster track's Key and Name, e.g. ["catalunya", "barcelona"].</summary>
+    /// <summary>Words, or the start of them, in the roster track's Key or Name (never its town: Calder Park isn't Albert Park), e.g. ["catalunya", "barcelona"].</summary>
     public List<string> Match { get; set; } = new();
     public int? YearFrom { get; set; }
     public int? YearTo { get; set; }
@@ -233,6 +236,21 @@ public class TrackRule
     private static bool HasWords(string? text, string words)
         => System.Text.RegularExpressions.Regex.IsMatch(TextFold.Fold(text), $@"(?<![a-z0-9]){System.Text.RegularExpressions.Regex.Escape(TextFold.Fold(words))}(?![a-z0-9])");
 
+    /// <summary>The text has these words, the last one maybe longer ("nurburg", "Nürburgring"), but not when it's short: "spa" isn't "Sparta".</summary>
+    private static bool StartsWord(string? text, string words)
+    {
+        if (string.IsNullOrWhiteSpace(words) || !TextFold.Contains(text, words)) return false;
+        var (t, w) = (TextFold.Fold(text), TextFold.Fold(words));
+        static bool Letter(string s, int i) => i >= 0 && i < s.Length && s[i] is >= 'a' and <= 'z' or >= '0' and <= '9';
+        for (var i = t.IndexOf(w, StringComparison.Ordinal); i >= 0; i = t.IndexOf(w, i + 1, StringComparison.Ordinal))
+            if (!Letter(t, i - 1) && (w.Length > 4 || !Letter(t, i + w.Length))) return true;
+        return false;
+    }
+
+    /// <summary>For a pick: words that name another place in the same town. They don't count for races with the picked circuit's own id.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public List<string>? OtherPlaces { get; set; }
+
     public bool Matches(RosterTrack track, int? year, string? category = null)
     {
         if (Category != null && !string.Equals(Category, category, StringComparison.OrdinalIgnoreCase)) return false;
@@ -240,8 +258,10 @@ public class TrackRule
         if (YearTo != null && (year == null || year > YearTo)) return false;
         if (Exclude != null && Exclude.Any(x => !(Category == "F1" && x == "road course") // Indianapolis, which championships give without it
                                             && (TextFold.Contains(track.Name, x) || TextFold.Contains(track.Key, x)))) return false;
+        if (OtherPlaces != null && !Match.Any(m => TextFold.Fold(m) == TextFold.Fold(track.Key))
+            && OtherPlaces.Any(x => TextFold.Contains(track.Name, x) || TextFold.Contains(track.Key, x))) return false;
         if (Picked) return Match.Any(m => HasWords(track.Key, m) || HasWords(track.Name, m));
         // Accents ignored: "nurburgring" matches "Nürburgring".
-        return Match.Any(m => TextFold.Contains(track.Key, m) || TextFold.Contains(track.Name, m) || TextFold.Contains(track.Locality, m));
+        return Match.Any(m => StartsWord(track.Key, m) || StartsWord(track.Name, m));
     }
 }
