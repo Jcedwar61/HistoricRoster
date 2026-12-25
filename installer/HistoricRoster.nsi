@@ -38,7 +38,9 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !define MUI_WELCOMEPAGE_TEXT "This installs ${APPNAME} ${VERSION} for your Windows user.$\r$\n$\r$\nRecreate real races in Assetto Corsa: real grids, real cars, real tracks.$\r$\n$\r$\nNo administrator rights are needed."
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${EXE}"
 !define MUI_FINISHPAGE_RUN_TEXT "Start ${APPNAME}"
-!define MUI_FINISHPAGE_SHOWREADME "$INSTDIR\USER_GUIDE.md"
+; (Most PCs have no program for .md files.)
+!define MUI_FINISHPAGE_SHOWREADME ""
+!define MUI_FINISHPAGE_SHOWREADME_FUNCTION OpenGuide
 !define MUI_FINISHPAGE_SHOWREADME_TEXT "Open the user guide"
 !define MUI_FINISHPAGE_SHOWREADME_NOTCHECKED
 
@@ -75,6 +77,10 @@ Function un.WaitForClosed
   done:
 FunctionEnd
 
+Function OpenGuide
+  Exec '"$WINDIR\notepad.exe" "$INSTDIR\USER_GUIDE.md"'
+FunctionEnd
+
 Section "Install"
   Call WaitForClosed
   SetOutPath "$INSTDIR"
@@ -102,7 +108,7 @@ Section "Install"
 
   CreateDirectory "$SMPROGRAMS\${APPNAME}"
   CreateShortcut "$SMPROGRAMS\${APPNAME}\${APPNAME}.lnk" "$INSTDIR\${EXE}"
-  CreateShortcut "$SMPROGRAMS\${APPNAME}\${APPNAME} user guide.lnk" "$INSTDIR\USER_GUIDE.md"
+  CreateShortcut "$SMPROGRAMS\${APPNAME}\${APPNAME} user guide.lnk" "$WINDIR\notepad.exe" '"$INSTDIR\USER_GUIDE.md"' "$INSTDIR\${EXE}"
   CreateShortcut "$SMPROGRAMS\${APPNAME}\Uninstall ${APPNAME}.lnk" "$INSTDIR\Uninstall.exe"
   CreateShortcut "$DESKTOP\${APPNAME}.lnk" "$INSTDIR\${EXE}"
 

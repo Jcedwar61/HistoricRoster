@@ -314,12 +314,15 @@ public class NascarImporter
             ? res.EnumerateArray().ToList() : new List<JsonElement>();
         foreach (var r in results)
         {
+            // The feed has empty rows, and some drivers twice.
+            var name = (r.Str("driver_fullname") ?? "").Trim();
+            if (name.Length == 0 || roster.Entries.Any(e => e.Driver == name)) continue;
             var make = r.Str("car_make");
             var finish = r.Int("finishing_position");
             var start = r.Int("starting_position");
             roster.Entries.Add(new RosterEntry
             {
-                Driver = (r.Str("driver_fullname") ?? "").Trim(),
+                Driver = name,
                 Team = r.Str("team_name")?.Trim(),
                 Number = r.Str("official_car_number") ?? r.Str("car_number"),
                 Car = $"{year} {make} {r.Str("car_model")}".Trim(),

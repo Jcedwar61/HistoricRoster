@@ -385,23 +385,42 @@ public static class DatabaseBuilder
         }
 
         // Wikipedia events: usual start, circuit position and the real day (read 50 articles per request).
-        var wikiDays = new List<(Roster Roster, string Title, DayOfWeek? RaceDay)>();
+        var wikiDays = new List<(Roster Roster, string Title, DayOfWeek? RaceDay, int? BeforeEnd)>();
         foreach (var ev in WikipediaImporter.Events)
             foreach (var r in db.Rosters.Where(r => r.Year is { } && r.Id == RosterIds.Slugify($"{ev.Key}-{r.Year}")))
             {
                 if (r.UsualLocalTime == null && ev.UsualStart?.Invoke(r.Year!.Value) is { } usual) { r.UsualLocalTime = usual; fixedCount++; }
                 if (r.Track != null && r.Track.Latitude == null && ev.Position is { } p) { r.Track.Latitude = p.Lat; r.Track.Longitude = p.Lon; }
-                if ((r.Date?.Length ?? 0) >= 10 || skip.Contains("date:" + r.Id) || r.Source?.Contains("/wiki/") != true) continue;
-                wikiDays.Add((r, Uri.UnescapeDataString(r.Source[(r.Source.LastIndexOf("/wiki/", StringComparison.Ordinal) + 6)..]).Replace('_', ' '), ev.RaceDay));
+                if ((r.Date?.Length ?? 0) >= 10 || skip.Contains("date2:" + r.Id) || r.Source?.Contains("/wiki/") != true) continue;
+                wikiDays.Add((r, Title(r), ev.RaceDay, null));
             }
+        // Championship races, each once: earlier versions stored the first day of the weekend, or only the year.
+        foreach (var weekend in db.Rosters.Where(r => r.Year is { } && r.Source?.Contains("/wiki/") == true
+                     && WikiSeasonImporter.Series.Any(s => r.Id.StartsWith(s.Key + "-", StringComparison.Ordinal))).GroupBy(r => r.Source).ToList())
+        {
+            static int Number(Roster r) => int.TryParse(System.Text.RegularExpressions.Regex.Match(r.Id, @"-race-(\d+)$").Groups[1].Value, out var n) ? n : 1;
+            var races = weekend.Max(Number);
+            foreach (var r in weekend.Where(r => !skip.Contains("race-day:" + r.Id))) wikiDays.Add((r, Title(r), null, WikiSeasonImporter.DaysBeforeEnd(Number(r), races)));
+        }
+        static string Title(Roster r) => Uri.UnescapeDataString(r.Source![(r.Source!.LastIndexOf("/wiki/", StringComparison.Ordinal) + 6)..]).Replace('_', ' ');
         if (wikiDays.Count > 0)
         {
             try
             {
-                var days = await WikipediaImporter.InfoboxDatesAsync(wikiDays.Select(x => (x.Title, x.Roster.Year!.Value, x.RaceDay)).ToList(), ct);
-                foreach (var (r, title, _) in wikiDays)
-                    if (days.TryGetValue(title, out var day)) { r.Date = day; fixedCount++; }
-                    else skip.Add("date:" + r.Id);
+                var days = await WikipediaImporter.InfoboxDatesAsync(wikiDays.Select(x => (x.Title, x.Roster.Year!.Value, x.RaceDay, x.BeforeEnd)).ToList(), ct);
+                foreach (var (r, title, _, beforeEnd) in wikiDays)
+                {
+                    if (days.TryGetValue((title, beforeEnd), out var day))
+                    {
+                        // (A full date only moves on within its weekend: from practice to the race.)
+                        var moves = r.Date is not { Length: >= 10 } || !DateOnly.TryParse(r.Date[..10], System.Globalization.CultureInfo.InvariantCulture, out var from)
+                                    || DateOnly.Parse(day, System.Globalization.CultureInfo.InvariantCulture).DayNumber - from.DayNumber is > 0 and <= 4;
+                        if (moves) { r.Date = day; fixedCount++; }
+                    }
+                    else if (beforeEnd == null) skip.Add("date2:" + r.Id);
+                    if (beforeEnd != null) skip.Add("race-day:" + r.Id);
+                }
+                db.Repair(); // (days the articles have wrong)
                 log.Report($"Wikipedia race days: {days.Count} of {wikiDays.Count} found.");
             }
             catch (OperationCanceledException) { throw; }
@@ -419,8 +438,8 @@ public static class LibraryScanner
     public const string CatalogFile = "content_catalog.installed.json";
 
     /// <summary>Bumped when the matching logic changes, so the next start re-scans even if no folder changed.</summary>
-    private const int ScanVersion = 6; // 3: Ram trucks matched as "RAM"; 4: trucks and Cup cars kept apart; 5: IMSA, IndyCar, DTM, GT4, TCR, Group C;
-                                       // 6: more F1 teams, F1 chassis codes over seasons, folder words, a season earlier, GT1/GT2 kept apart
+    private const int ScanVersion = 8; // 3: Ram trucks matched as "RAM"; 4: trucks and Cup cars kept apart; 5: IMSA, IndyCar, DTM, GT4, TCR, Group C;
+                                       // 6: more F1 teams, F1 chassis codes over seasons, folder words, a season earlier, GT1/GT2 kept apart; 7: "DTM" in a car's name isn't the car
     private const string StampFile = "_library_scan.json";
 
     private record ScanStamp(string ContentFolder, DateTime CarsUtc, DateTime TracksUtc, int Cars, int Tracks, DateTime RacesUtc, int Version);
@@ -633,7 +652,17 @@ public static class ContentGetter
     public static async Task<int> GetAsync(List<WantedItem> items, string content, GetOptions o, IProgress<string> log, CancellationToken ct = default)
     {
         var targets = new[] { content }.Concat(o.ExtraTargets).ToArray();
-        List<WantedItem> Left() => items.Where(i => !i.IsKunos && !i.IsInstalled(content)).ToList();
+        // Most missing cars have no known folder: what an archive brought is matched to them by name.
+        var got = new HashSet<WantedItem>(ReferenceEqualityComparer.Instance);
+        List<WantedItem> Left() => items.Where(i => !i.IsKunos && !i.IsInstalled(content) && !got.Contains(i)).ToList();
+        void Install(string archive, string name)
+        {
+            var r = ArchiveInstaller.Install(archive, targets, o.Overwrite, name: name);
+            Report(r, log);
+            foreach (var (kind, folders) in new[] { ("car", r.Cars), ("track", r.Tracks) })
+                foreach (var folder in folders)
+                    if (WantedOf(kind, folder, name, content, Left().Where(i => i.Kind == kind).ToList()) is { } item) got.Add(item);
+        }
 
         foreach (var k in items.Where(i => i.IsKunos)) log.Report($"Official Kunos content (base game / DLC on Steam): {k.Label}");
         var toGet = Left();
@@ -650,7 +679,7 @@ public static class ContentGetter
                 var file = await DownloadAsync(url, log, ct);
                 if (file != null)
                 {
-                    Report(ArchiveInstaller.Install(file, targets, o.Overwrite, name: Path.GetFileNameWithoutExtension(new Uri(url).LocalPath)), log);
+                    Install(file, Path.GetFileNameWithoutExtension(new Uri(url).LocalPath));
                     try { File.Delete(file); } catch { /* temp file only */ }
                     continue;
                 }
@@ -677,7 +706,7 @@ public static class ContentGetter
             foreach (var file in downloads.Next())
             {
                 log.Report($"Installing {Path.GetFileName(file)} ...");
-                Report(ArchiveInstaller.Install(file, targets, o.Overwrite), log);
+                Install(file, Path.GetFileNameWithoutExtension(file));
                 var left = Left();
                 log.Report(left.Count == 0 ? "Everything is installed." : $"Still missing: {string.Join(", ", left.Select(i => i.Folder ?? i.Label))}");
                 if (left.Count == 0) return 0;
@@ -685,6 +714,28 @@ public static class ContentGetter
         }
         log.Report("Stopped watching the Downloads folder.");
         return Left().Count;
+    }
+
+    /// <summary>
+    /// The item without a known folder that a newly installed car or track is: the only one left, else the one whose
+    /// name it has ("Lotus 79" for lotus_79, not for lotus_78). Null when none fits.
+    /// </summary>
+    internal static WantedItem? WantedOf(string kind, string folder, string archive, string content, List<WantedItem> left)
+    {
+        if (left.Any(i => folder.Equals(i.Folder, StringComparison.OrdinalIgnoreCase))) return null; // counted by its folder
+        if (left is [{ Folder: null } only]) return only;
+        var name = "";
+        try
+        {
+            var ui = Path.Combine(content, kind + "s", folder, "ui", $"ui_{kind}.json");
+            if (File.Exists(ui)) name = System.Text.RegularExpressions.Regex.Match(File.ReadAllText(ui), "\"name\"\\s*:\\s*\"([^\"]*)\"").Groups[1].Value;
+        }
+        catch { /* the folder and archive names are left */ }
+        var have = CarRule.Words($"{folder.Replace('_', ' ')} {name} {archive.Replace('_', ' ')}");
+        return left.Where(i => i.Folder == null)
+            .Select(i => (Item: i, Words: CarRule.Words(System.Text.RegularExpressions.Regex.Replace(i.Label, @"\([^)]*\)|\b(19|20)\d\d\b", " "))))
+            .Where(x => x.Words.Count > 0 && x.Words.IsSubsetOf(have))
+            .OrderByDescending(x => x.Words.Count).FirstOrDefault().Item;
     }
 
     public static bool IsDirectArchive(string url)

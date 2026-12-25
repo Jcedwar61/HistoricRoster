@@ -125,28 +125,28 @@ public class WikipediaImporter
     /// The race day ("yyyy-MM-dd") from the article's info box "Date" row, else its first paragraph. Spans that
     /// include practice ("10 to 14 June 2015") give the day of the span that is <paramref name="raceDay"/>.
     /// </summary>
-    public static string? InfoboxDate(string html, int year, DayOfWeek? raceDay = null)
+    public static string? InfoboxDate(string html, int year, DayOfWeek? raceDay = null, int? beforeEnd = null)
     {
-        var box = Regex.Match(html, "<table[^>]*class=\"[^\"]*infobox[^\"]*\".*?</table>", RegexOptions.Singleline | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-        if (box.Success)
+        // (Nested tables included: up to the first </table> the info box can end before its Date row.)
+        if (WikiSeasonImporter.Infobox(html) is { } box)
         {
-            var row = Regex.Match(box.Value, @"<th[^>]*>\s*(?:<[^>]+>\s*)*Date\s*(?:<[^>]+>\s*)*</th>\s*<td[^>]*>(.*?)</td>", RegexOptions.Singleline | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-            if (row.Success && DateFromText(Regex.Replace(row.Groups[1].Value, "<[^>]+>", " "), year, raceDay) is { } d) return d;
+            var row = Regex.Match(box, @"<th[^>]*>\s*(?:<[^>]+>\s*)*Date\s*(?:<[^>]+>\s*)*</th>\s*<td[^>]*>(.*?)</td>", RegexOptions.Singleline | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            if (row.Success && DateFromText(Regex.Replace(row.Groups[1].Value, "<[^>]+>", " "), year, raceDay, beforeEnd) is { } d) return d;
         }
         var lead = Regex.Match(html, @"<p>(?:(?!</p>).)*?<b>.*?</p>", RegexOptions.Singleline);
-        return lead.Success ? DateFromText(Regex.Replace(lead.Value, "<[^>]+>", " "), year, raceDay) : null;
+        return lead.Success ? DateFromText(Regex.Replace(lead.Value, "<[^>]+>", " "), year, raceDay, beforeEnd) : null;
     }
 
     /// <summary>
     /// Race days of many articles at once (50 per request, from the wikitext's info box date or first paragraph),
-    /// so a whole database is filled in with a handful of requests instead of one per article. Title -> "yyyy-MM-dd".
+    /// so a whole database is filled in with a handful of requests instead of one per article. (Title, BeforeEnd) -> "yyyy-MM-dd".
     /// </summary>
-    public static async Task<Dictionary<string, string>> InfoboxDatesAsync(IReadOnlyCollection<(string Title, int Year, DayOfWeek? RaceDay)> pages, CancellationToken ct = default)
+    public static async Task<Dictionary<(string Title, int? BeforeEnd), string>> InfoboxDatesAsync(IReadOnlyCollection<(string Title, int Year, DayOfWeek? RaceDay, int? BeforeEnd)> pages, CancellationToken ct = default)
     {
-        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var chunk in pages.Chunk(50))
+        var result = new Dictionary<(string, int?), string>();
+        foreach (var chunk in pages.GroupBy(p => p.Title).Chunk(50))
         {
-            var titles = string.Join("|", chunk.Select(p => p.Title));
+            var titles = string.Join("|", chunk.Select(p => p.Key));
             using var doc = await ImportHttp.GetJsonAsync($"{Api}?action=query&prop=revisions&rvprop=content&rvslots=main&redirects=1&format=json&formatversion=2&titles={Uri.EscapeDataString(titles)}", ct);
             if (!doc.RootElement.TryGetProperty("query", out var q) || !q.TryGetProperty("pages", out var pagesEl)) continue;
             // Titles as stored (normalized / redirected) -> titles as asked.
@@ -158,10 +158,11 @@ public class WikipediaImporter
             {
                 var title = page.Str("title") ?? "";
                 var asked = alias.TryGetValue(title, out var a) ? a : title;
-                var wanted = chunk.FirstOrDefault(p => p.Title.Equals(asked, StringComparison.OrdinalIgnoreCase));
-                if (wanted.Title == null || !page.TryGetProperty("revisions", out var revs)) continue;
+                var wanted = chunk.Where(p => p.Key.Equals(asked, StringComparison.OrdinalIgnoreCase)).SelectMany(p => p).ToList();
+                if (wanted.Count == 0 || !page.TryGetProperty("revisions", out var revs)) continue;
                 var wikitext = revs[0].GetProperty("slots").GetProperty("main").Str("content") ?? "";
-                if (WikitextDate(wikitext, wanted.Year, wanted.RaceDay) is { } day) result[wanted.Title] = day;
+                foreach (var w in wanted)
+                    if (WikitextDate(wikitext, w.Year, w.RaceDay, w.BeforeEnd) is { } day) result[(w.Title, w.BeforeEnd)] = day;
             }
             await Task.Delay(500, ct);
         }
@@ -169,11 +170,15 @@ public class WikipediaImporter
     }
 
     /// <summary>The race day from wikitext: the info box's date field, else the first paragraph.</summary>
-    public static string? WikitextDate(string wikitext, int year, DayOfWeek? raceDay)
+    public static string? WikitextDate(string wikitext, int year, DayOfWeek? raceDay, int? beforeEnd = null)
     {
         static string Plain(string v) => Regex.Replace(Regex.Replace(Regex.Replace(v, @"<ref[^>]*/>|<ref.*?</ref>", " ", RegexOptions.Singleline),
             @"\[\[(?:[^\]|]*\|)?([^\]]*)\]\]", "$1"), @"\{\{[^{}]*\}\}|'''|''", " ");
-        foreach (Match m in Regex.Matches(wikitext, @"^\s*\|\s*(?:full)?dates?\s*=\s*(.+)$", RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+        // Without the footnotes and small templates ({{Use mdy dates|date=May 2020}}): the info box can be all on one line.
+        wikitext = Regex.Replace(wikitext, @"<!--.*?-->|<ref[^>]*/>|<ref.*?</ref>", " ", RegexOptions.Singleline);
+        for (var i = 0; i < 3; i++)
+            wikitext = Regex.Replace(wikitext, @"\{\{(?!\s*(?:start[ -]date|dts)\b|[^{}|]*infobox)[^{}\n]*\}\}", " ", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        foreach (Match m in Regex.Matches(wikitext, @"(?:^|\|)[ \t]*(?:full)?dates?[ \t]*=[ \t]*((?:\{\{[^{}]*\}\}|\[\[[^\]]*\]\]|[^|\n])+)", RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
         {
             var v = m.Groups[1].Value;
             var t = Regex.Match(v, @"\{\{\s*(?:start[ -]date|dts)[^|}]*\|\s*(\d{4})\s*\|\s*(\d{1,2})\s*\|\s*(\d{1,2})", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -183,10 +188,10 @@ public class WikipediaImporter
                 if (d >= 1 && d <= DateTime.DaysInMonth(y, mo))
                     return new DateOnly(y, mo, d).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
             }
-            if (DateFromText(Plain(v), year, raceDay) is { } day) return day;
+            if (DateFromText(Plain(v), year, raceDay, beforeEnd) is { } day) return day;
         }
         var lead = Regex.Match(wikitext, @"^[^\n]*'''[^\n]*$", RegexOptions.Multiline);
-        return lead.Success ? DateFromText(Plain(lead.Value), year, raceDay) : null;
+        return lead.Success ? DateFromText(Plain(lead.Value), year, raceDay, beforeEnd) : null;
     }
 
     private const string MonthNames = "january|february|march|april|may|june|july|august|september|october|november|december";
@@ -194,9 +199,9 @@ public class WikipediaImporter
     /// <summary>
     /// The first date or date span in the text: "June 13–14, 2015", "13–14 June 2015", "from 10 to 14 June 2015",
     /// "February 15, 2004". A span gives its last day that is <paramref name="raceDay"/> (the race, not practice),
-    /// else its first day. "yyyy-MM-dd", or null.
+    /// else the day <paramref name="beforeEnd"/> days before its end (0 = a weekend's last day), else its first day. "yyyy-MM-dd", or null.
     /// </summary>
-    public static string? DateFromText(string text, int year, DayOfWeek? raceDay = null)
+    public static string? DateFromText(string text, int year, DayOfWeek? raceDay = null, int? beforeEnd = null)
     {
         text = WebUtility.HtmlDecode(text).ToLowerInvariant().Replace(' ', ' ');
         const string sep = @"\s*(?:–|—|-|to|and|&)\s*";
@@ -213,14 +218,15 @@ public class WikipediaImporter
         var y = int.TryParse(m.Groups[4].Value, out var yy) ? yy : year;
         if (y != year || month < 1 || first < 1 || last < first || last > DateTime.DaysInMonth(y, month)) return null;
         var pick = new DateOnly(y, month, first);
+        if (raceDay == null && beforeEnd is { } n) pick = new DateOnly(y, month, Math.Max(first, last - n));
         if (raceDay != null)
             for (var d = last; d >= first; d--)
                 if (new DateOnly(y, month, d).DayOfWeek == raceDay) { pick = new DateOnly(y, month, d); break; }
         // A span across months ("29 July – 1 August 2021", "January 31 – February 2"): its last race day.
-        if (raceDay != null && pick.DayOfWeek != raceDay)
+        if (raceDay != null ? pick.DayOfWeek != raceDay : beforeEnd != null)
         {
             var rest = text[(m.Index + m.Length)..];
-            var end = Regex.Match(rest, $@"^\s*(?:–|—|-|to|and|&)\s*(?:(\d{{1,2}})\s+({MonthNames})|({MonthNames})\s+(\d{{1,2}}))");
+            var end = Regex.Match(rest, $@"^\s*(?:–|—|-|to|and|&)\s*(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day\s+)?(?:(\d{{1,2}})\s+({MonthNames})|({MonthNames})\s+(\d{{1,2}}))");
             if (end.Success)
             {
                 var em = Array.IndexOf(Months, end.Groups[2].Success ? end.Groups[2].Value : end.Groups[3].Value) + 1;
@@ -229,6 +235,7 @@ public class WikipediaImporter
                 if (em >= 1 && ed >= 1 && ed <= DateTime.DaysInMonth(ey, em))
                 {
                     var stop = new DateOnly(ey, em, ed);
+                    if (raceDay == null && stop.AddDays(-beforeEnd!.Value) is var close && close > pick && close <= pick.AddDays(7)) pick = close;
                     for (var d = stop; d >= pick && d >= stop.AddDays(-7); d = d.AddDays(-1))
                         if (d.DayOfWeek == raceDay) { pick = d; break; }
                 }
@@ -266,7 +273,15 @@ public class WikipediaImporter
 
     /// <summary>Finds the classification table(s) in an article and turns them into roster entries.</summary>
     public static List<RosterEntry> ParseResults(string html, int? nascarYear)
-        => ParseRaces(html, nascarYear).SelectMany(r => r).ToList();
+        => WithoutQualifying(ParseRaces(html, nascarYear), nascarYear != null ? 0.5 : 0.3).SelectMany(r => r).ToList();
+
+    /// <summary>Without the tables of qualifying (4 laps at Indianapolis) and qualifying races (the Daytona Duels).</summary>
+    public static List<List<RosterEntry>> WithoutQualifying(List<List<RosterEntry>> races, double share)
+    {
+        static int Laps(List<RosterEntry> r) => r.Max(e => e.Laps) ?? 0;
+        var longest = races.Count == 0 ? 0 : races.Max(Laps);
+        return races.Where(r => Laps(r) >= longest * share).ToList();
+    }
 
     /// <summary>
     /// The classification table(s) per race: an article about a weekend with two races (DTM, Supercars, IndyCar
@@ -297,6 +312,10 @@ public class WikipediaImporter
                 car = Col(t, "chassis", "car", "vehicle", "make", "manufacturer"), laps = Col(t, "laps"),
                 status = Col(t, "time/retired", "reason", "status", "time", "retired");
 
+            // "Car" heads the start numbers in some tables.
+            if (car >= 0 && t.Rows.Where(r => car < r.Count && r[car].Length > 0).Select(r => r[car]).ToList() is { Count: > 0 } cells
+                && cells.All(c => Regex.IsMatch(c, @"^#?\d{1,3}$"))) (no, car) = (no >= 0 ? no : car, -1);
+
             // A table with its own winner while the race so far has one is the next race.
             var hasWinner = pos >= 0 && t.Rows.Any(r => pos < r.Count && r[pos] == "1");
             if (races.Count == 0 || (hasWinner && races[^1].Any(e => e.Position == 1)))
@@ -319,7 +338,7 @@ public class WikipediaImporter
                 var posText = Get(pos);
                 entries.Add(new RosterEntry
                 {
-                    Driver = driver,
+                    Driver = RosterDatabase.WithoutMarks(driver),
                     Team = NullIfEmpty(Get(team)),
                     Number = NullIfEmpty(Get(no).TrimStart('#')),
                     Class = NullIfEmpty(Get(cls)),

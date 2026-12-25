@@ -135,7 +135,7 @@ public class RosterController : ControllerBase
         return new
         {
             running = live == null ? null : new { id = live.RosterId, name = live.RosterName, cars = live.Slots.Count, laps = live.Laps, conditions = live.Conditions },
-            pending = written == null || written.RosterId == live?.RosterId ? null : new { id = written.RosterId, name = written.RosterName },
+            pending = written == null || written.IsSameLoad(live) ? null : new { id = written.RosterId, name = written.RosterName },
             rosterCount = _store.List().Count,
         };
     }

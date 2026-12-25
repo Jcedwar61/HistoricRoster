@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using AssettoServer;
 using AssettoServer.Server.Configuration;
 using Serilog;
 
@@ -33,6 +34,9 @@ public partial class RosterInstaller
     private readonly RosterStore _store;
     private readonly ContentResolver _resolver;
     private readonly bool _weatherFx;
+    /// <summary>The server stops at startup on a car without data.acd or a track without track params, unless told not to.</summary>
+    private readonly bool _needsChecksums, _needsTrackParams, _anyDataAcd;
+    private readonly string _contentFolder;
     /// <summary>One change to the server's files at a time: two seat bookings at once would lose one.</summary>
     private readonly object _files = new();
 
@@ -48,11 +52,18 @@ public partial class RosterInstaller
         _resolver = resolver;
         _weatherFx = serverConfiguration.Extra.EnableWeatherFx;
 
+        _needsChecksums = !serverConfiguration.Extra.IgnoreConfigurationErrors.MissingCarChecksums;
+        _needsTrackParams = !serverConfiguration.Extra.IgnoreConfigurationErrors.MissingTrackParams;
+        _anyDataAcd = serverConfiguration.Extra.EnableAlternativeCarChecksums;
+        _contentFolder = configuration.EffectiveContentFolder;
+
+        // The files the server was started with (its -e and -c options, else those of its config or preset).
         var baseFolder = serverConfiguration.BaseFolder;
+        var running = Program.ConfigurationLocations;
         EntryListPath = Path.GetFullPath(string.IsNullOrWhiteSpace(configuration.EntryListPath)
-            ? Path.Join(baseFolder, "entry_list.ini") : configuration.EntryListPath);
+            ? running?.EntryListPath ?? Path.Join(baseFolder, "entry_list.ini") : configuration.EntryListPath);
         ServerCfgPath = Path.GetFullPath(string.IsNullOrWhiteSpace(configuration.ServerCfgPath)
-            ? Path.Join(baseFolder, "server_cfg.ini") : configuration.ServerCfgPath);
+            ? running?.ServerCfgPath ?? Path.Join(baseFolder, "server_cfg.ini") : configuration.ServerCfgPath);
         // Same location AssettoServer reads it from (ConfigurationLocations.CMContentJsonPath).
         ContentJsonPath = Path.GetFullPath(Path.Join(Path.GetDirectoryName(ServerCfgPath)!, "cm_content", "content.json"));
     }
@@ -67,6 +78,22 @@ public partial class RosterInstaller
             GridOrder.FinishingOrder => indexed.OrderBy(x => entry(x.Item).Position ?? int.MaxValue).ThenBy(x => x.Index),
             _ => indexed.OrderBy(x => x.Index),
         }).Select(x => x.Item).ToList();
+    }
+
+    /// <summary>The server can start with this car: it has the data.acd the server checks players' cars against.</summary>
+    private bool CanRun(string folder)
+    {
+        if (!_needsChecksums) return true;
+        var dir = Path.Combine(_contentFolder, "cars", folder);
+        return File.Exists(Path.Combine(dir, "data.acd"))
+               || _anyDataAcd && Directory.Exists(dir) && Directory.EnumerateFiles(dir, "data*.acd").Any();
+    }
+
+    /// <summary>The server has the track's position and time zone. (It downloads the list itself when there is none yet.)</summary>
+    private static bool HasTrackParams(string folder)
+    {
+        var path = Path.Combine("cfg", "data_track_params.ini");
+        return !File.Exists(path) || !string.IsNullOrWhiteSpace(GetIniValue(File.ReadAllText(path), folder, "TIMEZONE"));
     }
 
     public InstallResult Install(Roster roster, InstallOptions options)
@@ -88,12 +115,25 @@ public partial class RosterInstaller
                 ? $"The AC track for '{roster.Track.Name}' isn't known yet. Install it ({missingTrack.DownloadUrl}), then add it to the content catalog."
                 : $"Track {missingTrack.Label} isn't installed on the server. Get it: {missingTrack.DownloadUrl}");
 
-        var maxSlots = _configuration.MaxSlots > 0 ? _configuration.MaxSlots : content.Track?.PitBoxes ?? 0;
+        if (_configuration.LoadTrack && _needsTrackParams && content.Track?.Folder is { } trackFolder && !HasTrackParams(trackFolder))
+            throw new InvalidOperationException($"The server can't start on {trackFolder}: the track isn't in cfg/data_track_params.ini. Add it there "
+                                                + "(assettoserver.org/docs/common-configuration-errors#missing-track-params), or set MissingTrackParams: true under IgnoreConfigurationErrors in extra_cfg.yml.");
+
+        // The pit boxes of the track the race will be on: with LoadTrack off, the server's own.
+        var boxes = content.Track?.PitBoxes;
+        if ((!_configuration.LoadTrack || content.Track == null) && File.Exists(ServerCfgPath))
+        {
+            var cfg = File.ReadAllText(ServerCfgPath);
+            var current = GetIniValue(cfg, "SERVER", "TRACK")?.Split('/', '\\').Last(); // "csp/2651/../imola"
+            var layout = GetIniValue(cfg, "SERVER", "CONFIG_TRACK");
+            boxes = string.IsNullOrWhiteSpace(current) ? null : _resolver.ReadPitBoxes(current, string.IsNullOrWhiteSpace(layout) ? null : layout);
+        }
+        var maxSlots = _configuration.MaxSlots > 0 ? _configuration.MaxSlots : boxes ?? 0;
 
         var library = options.StandIns == StandInMode.SameClass ? _resolver.Library : null;
         if (options.StandIns == StandInMode.SameClass && library == null)
             warnings.Add("Stand-ins are on, but the server's content folder has no cars/ folder to pick them from.");
-        var picker = library != null ? new StandInPicker(content, library) : null;
+        var picker = library != null ? new StandInPicker(content, library, CanRun) : null;
         var bookings = _store.GetSeats().Where(b => b.RosterId == roster.Id).ToList();
 
         var slots = new List<ActiveSlot>();
@@ -105,11 +145,14 @@ public partial class RosterInstaller
         ini.AppendLine();
 
         var standIns = 0;
-        foreach (var real in Order(content.Cars, c => c.Entry, options.Order))
+        // One car for each that raced: not those who never started, nor every driver of a shared car.
+        var starters = StartingGrid.Starters(Order(content.Cars, c => c.Entry, options.Order).Select(c => c.Entry));
+        foreach (var real in Order(content.Cars.Where(c => starters.Contains(c.Entry)), c => c.Entry, options.Order))
         {
             var car = real;
             string? standInFor = null;
-            if (!real.Installed)
+            var canRun = !real.Installed || CanRun(real.Model!);
+            if (!real.Installed || !canRun)
             {
                 // Only the real car, unless stand-ins are on and an installed car of the same class exists.
                 if (picker?.Pick(real) is { } standIn)
@@ -120,7 +163,9 @@ public partial class RosterInstaller
                 }
                 else
                 {
-                    warnings.Add(real.Model == null
+                    warnings.Add(!canRun
+                        ? $"Left out {real.Entry.Driver}: {real.Model} has no data.acd, and the server won't start without it. Install the packed car, or set MissingCarChecksums: true under IgnoreConfigurationErrors in extra_cfg.yml."
+                        : real.Model == null
                         ? $"Left out {real.Entry.Driver}: no AC folder known for {real.Label} ({real.DownloadUrl})"
                         : $"Left out {real.Entry.Driver}: {real.Model} isn't installed ({real.DownloadUrl})");
                     continue;
@@ -141,6 +186,9 @@ public partial class RosterInstaller
                 ballast = balance.Ballast;
                 restrictor = balance.Restrictor;
             }
+            // Outside these the server doesn't start.
+            ballast = float.IsFinite(ballast) ? Math.Max(0, ballast) : 0;
+            restrictor = Math.Clamp(restrictor, 0, 400);
             var booking = bookings.FirstOrDefault(b => b.IsFor(entry.Driver, entry.Number));
 
             var slot = slots.Count;
@@ -151,7 +199,7 @@ public partial class RosterInstaller
             // A booked seat carries the player's own name in place of the real driver's.
             ini.AppendLine($"DRIVERNAME={Clean(booking?.PlayerName ?? entry.Driver)}");
             ini.AppendLine($"TEAM={Clean(BuildTeam(entry))}");
-            ini.AppendLine($"GUID={Clean(booking?.Guid ?? entry.Guid ?? "")}");
+            ini.AppendLine($"GUID={Guids(booking?.Guid ?? entry.Guid)}");
             ini.AppendLine($"BALLAST={ballast.ToString(CultureInfo.InvariantCulture)}");
             ini.AppendLine($"RESTRICTOR={restrictor.ToString(CultureInfo.InvariantCulture)}");
             ini.AppendLine();
@@ -173,7 +221,14 @@ public partial class RosterInstaller
             warnings.Insert(0, $"{standIns} car(s) are stand-ins of the same class; the real cars are listed by /roster_content.");
 
         // entry_list.ini
-        var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
+        // One stamp for all files of this load; never one that's taken, or the older backup would be lost.
+        var now = DateTime.Now;
+        string stamp;
+        do
+        {
+            stamp = now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
+            now = now.AddSeconds(1);
+        } while (File.Exists($"{EntryListPath}.{stamp}.bak"));
         if (_configuration.BackupFiles && File.Exists(EntryListPath)) _store.BackupActive(stamp);
         Backup(EntryListPath, stamp, backups);
         WriteAtomic(EntryListPath, ini.ToString());
@@ -234,12 +289,21 @@ public partial class RosterInstaller
                                                         && (HasSection(cfg, "QUALIFY") || HasSection(cfg, "PRACTICE")))
                 warnings.Add("Practice/qualifying will set the race grid by best lap, not the real grid. Turn KeepRealGrid on, or remove [QUALIFY]/[PRACTICE] from server_cfg.ini.");
 
+            if (EndlessSession(cfg) is { } endless)
+                warnings.Insert(0, $"{endless} never ends by itself (INFINITE=1 in server_cfg.ini): start the race with /next_session, or set INFINITE=0 and a TIME.");
+
             WriteAtomic(ServerCfgPath, cfg);
         }
 
         // cm_content/content.json
         if (_configuration.WriteContentManagerLinks)
         {
+            // An empty backup means there was no content.json: undoing the load removes the new one.
+            if (_configuration.BackupFiles && !File.Exists(ContentJsonPath))
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(ContentJsonPath)!);
+                File.WriteAllBytes($"{ContentJsonPath}.{stamp}.bak", Array.Empty<byte>());
+            }
             Backup(ContentJsonPath, stamp, backups);
             WriteAtomic(ContentJsonPath, BuildContentJson(written, track));
         }
@@ -283,9 +347,10 @@ public partial class RosterInstaller
             graphics = $"3_clear_type={c.WeatherFxType}_time={(int)c.LocalStart.TotalSeconds}";
             if (DateOnly.TryParse(roster.Date, CultureInfo.InvariantCulture, out var date))
             {
+                // At 10:00 UTC it is that day at every circuit; at midnight it was still the day before in America.
                 // The sun follows the time of year; dates before 1970 use the same day in 1970.
                 if (date.Year < 1970) date = new DateOnly(1970, date.Month, Math.Min(date.Day, DateTime.DaysInMonth(1970, date.Month)));
-                var unix = new DateTimeOffset(date.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero).ToUnixTimeSeconds();
+                var unix = new DateTimeOffset(date.ToDateTime(new TimeOnly(10, 0)), TimeSpan.Zero).ToUnixTimeSeconds();
                 graphics += $"_start={unix}";
             }
         }
@@ -329,13 +394,13 @@ public partial class RosterInstaller
         foreach (var slot in active.Slots)
         {
             var booked = bookings.FirstOrDefault(b => b.IsFor(slot.Driver, slot.Number));
-            ini = SetIniValue(ini, $"CAR_{slot.Slot}", "GUID", Clean(booked?.Guid ?? slot.RosterGuid ?? ""));
+            ini = SetIniValue(ini, $"CAR_{slot.Slot}", "GUID", Guids(booked?.Guid ?? slot.RosterGuid));
             ini = SetIniValue(ini, $"CAR_{slot.Slot}", "DRIVERNAME", Clean(booked?.PlayerName ?? slot.Driver));
         }
         WriteAtomic(EntryListPath, ini);
     }
 
-    /// <summary>Restores the newest backups of entry_list.ini, server_cfg.ini and content.json, and which race they were for.</summary>
+    /// <summary>Undoes the last load: puts back entry_list.ini, server_cfg.ini and content.json, and which race they were for.</summary>
     public IReadOnlyList<string> RestoreLatestBackups()
     {
         lock (_files) return RestoreLocked();
@@ -344,23 +409,48 @@ public partial class RosterInstaller
     private IReadOnlyList<string> RestoreLocked()
     {
         var restored = new List<string>();
-        foreach (var path in new[] { EntryListPath, ServerCfgPath, ContentJsonPath })
+        var paths = new[] { EntryListPath, ServerCfgPath, ContentJsonPath };
+        // The files of one load have the same stamp. (Newest by the name: File.Copy keeps the old write time. Backups
+        // made by hand, "server_cfg.ini.original.bak", have no stamp and are left alone.)
+        var stamp = paths.SelectMany(Stamps).Max(StringComparer.Ordinal);
+        if (stamp == null) return restored;
+        foreach (var path in paths)
         {
-            var dir = Path.GetDirectoryName(path)!;
-            if (!Directory.Exists(dir)) continue;
-            var latest = Directory.EnumerateFiles(dir, Path.GetFileName(path) + ".*.bak")
-                // Newest by the yyyyMMdd-HHmmss in the name (File.Copy keeps the old write time).
-                .OrderByDescending(f => Path.GetFileName(f), StringComparer.Ordinal)
-                .FirstOrDefault();
-            if (latest == null) continue;
-            File.Copy(latest, path, overwrite: true);
-            restored.Add(latest);
-            // "entry_list.ini.<stamp>.bak": the race that was active before the undone one has the same stamp.
-            if (path == EntryListPath) _store.RestoreActive(Path.GetFileName(latest)[(Path.GetFileName(path).Length + 1)..^".bak".Length]);
-            Log.Information("HistoricRoster: restored {Backup} to {Path}", latest, path);
+            var backup = $"{path}.{stamp}.bak";
+            if (!File.Exists(backup)) continue;
+            // Empty: there was no such file before the load.
+            if (new FileInfo(backup).Length == 0) File.Delete(path);
+            else File.Copy(backup, path, overwrite: true);
+            restored.Add(backup);
+            if (path == EntryListPath) _store.RestoreActive(stamp);
+            Log.Information("HistoricRoster: restored {Backup} to {Path}", backup, path);
         }
+        // Seats booked or given up since that load.
+        try { if (restored.Count > 0 && _store.GetActive() is { } active) ApplyBookingsLocked(active); }
+        catch (InvalidOperationException ex) { Log.Warning("HistoricRoster: seats not written to the restored entry list: {Reason}", ex.Message); }
         return restored;
     }
+
+    private static IEnumerable<string> Stamps(string path)
+    {
+        var dir = Path.GetDirectoryName(path)!;
+        if (!Directory.Exists(dir)) return Array.Empty<string>();
+        return Directory.EnumerateFiles(dir, Path.GetFileName(path) + ".*.bak")
+            .Select(f => Path.GetFileName(f)[(Path.GetFileName(path).Length + 1)..^".bak".Length])
+            .Where(s => BackupStamp().IsMatch(s));
+    }
+
+    [GeneratedRegex(@"^\d{8}-\d{6}$")]
+    private static partial Regex BackupStamp();
+
+    /// <summary>"[PRACTICE]" when practice or qualifying runs forever, so the race never comes; else null.</summary>
+    private static string? EndlessSession(string cfg)
+        => !HasSection(cfg, "RACE") ? null
+            : new[] { "PRACTICE", "QUALIFY" }.Where(s => GetIniValue(cfg, s, "INFINITE") == "1").Select(s => $"[{s}]").FirstOrDefault();
+
+    /// <summary>The Steam ids of a GUID value; anything else in it (a hand-written roster) would stop the server.</summary>
+    private static string Guids(string? value)
+        => string.Join(';', (value ?? "").Split(';', StringSplitOptions.TrimEntries).Where(g => ulong.TryParse(g, out _)));
 
     /// <summary>Content Manager's content.json: a download link per car folder written (stand-ins included) and for the track.</summary>
     private string BuildContentJson(List<ResolvedCar> written, ResolvedTrack? track)

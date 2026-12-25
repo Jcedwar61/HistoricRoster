@@ -8,7 +8,7 @@
         <RootNamespace>HistoricRosterPlugin</RootNamespace>
         <AssemblyName>RosterTool</AssemblyName>
         <!-- Keep in step with App/HistoricRosterApp.csproj: written to SimCast's race_context.json as app_version. -->
-        <Version>1.14.0</Version>
+        <Version>1.15.1</Version>
     </PropertyGroup>
 
     <ItemGroup>
@@ -16,6 +16,7 @@
         <!-- Bundled data: catalog, and the CSP app for install-app. -->
         <None Include="..\HistoricRosterPlugin\rosters\*.json" Link="rosters\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
         <None Include="..\README.md" Link="USER_GUIDE.md" CopyToOutputDirectory="PreserveNewest" />
-        <None Include="..\CspApp\HistoricRoster\**\*" Link="CspApp\HistoricRoster\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+        <None Include="..\README.md" Link="CspApp\HistoricRoster\USER_GUIDE.md" CopyToOutputDirectory="PreserveNewest" />
+        <None Include="..\CspApp\HistoricRoster\**\*" Exclude="..\CspApp\HistoricRoster\USER_GUIDE.md" Link="CspApp\HistoricRoster\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     </ItemGroup>
 </Project>

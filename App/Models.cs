@@ -94,7 +94,7 @@ public class GridRow : Observable
         : Car.Model == null ? "No AC car known" : "Not installed";
     public Brush RowBrush => IsPlayer ? Ui.PlayerRow : !OnGrid ? Ui.LeftOutRow : Brushes.Transparent;
     public Brush StatusBrush => !OnGrid ? Ui.Bad : Slot!.IsSafetyCar || IsStandIn ? Ui.Warn : Ui.Ok;
-    public double RowOpacity => OnGrid ? 1 : 0.6;
+    public double RowOpacity => OnGrid ? 1 : 0.92;
 }
 
 /// <summary>Something the race needs that isn't installed.</summary>
@@ -118,14 +118,15 @@ public class MissingRow
 public static class Ui
 {
     // The theme's colours (App.xaml), for code.
-    public static readonly Brush Ok = Freeze(new SolidColorBrush(Color.FromRgb(0x1B, 0x8A, 0x4B)));
-    public static readonly Brush Warn = Freeze(new SolidColorBrush(Color.FromRgb(0xA8, 0x6A, 0x0C)));
-    public static readonly Brush Bad = Freeze(new SolidColorBrush(Color.FromRgb(0xD7, 0x26, 0x1E)));
-    public static readonly Brush Muted = Freeze(new SolidColorBrush(Color.FromRgb(0x68, 0x70, 0x82)));
-    public static readonly Brush Ink = Freeze(new SolidColorBrush(Color.FromRgb(0x14, 0x18, 0x21)));
-    public static readonly Brush PlayerRow = Freeze(new SolidColorBrush(Color.FromRgb(0xFD, 0xED, 0xEC)));
-    public static readonly Brush LeftOutRow = Freeze(new SolidColorBrush(Color.FromRgb(0xF7, 0xF8, 0xFA)));
-    public static readonly Brush Bubble = Freeze(new SolidColorBrush(Color.FromRgb(0xF2, 0xF3, 0xF6)));
+    public static readonly Brush Ok = Freeze(new SolidColorBrush(Color.FromRgb(0x4C, 0xC8, 0x84)));
+    public static readonly Brush Warn = Freeze(new SolidColorBrush(Color.FromRgb(0xE9, 0xB0, 0x4E)));
+    public static readonly Brush Bad = Freeze(new SolidColorBrush(Color.FromRgb(0xFF, 0x6B, 0x61)));
+    public static readonly Brush Info = Freeze(new SolidColorBrush(Color.FromRgb(0x6C, 0xA8, 0xF5)));
+    public static readonly Brush Muted = Freeze(new SolidColorBrush(Color.FromRgb(0x9D, 0xA6, 0xB6)));
+    public static readonly Brush Ink = Freeze(new SolidColorBrush(Color.FromRgb(0xE6, 0xE9, 0xEF)));
+    public static readonly Brush PlayerRow = Freeze(new SolidColorBrush(Color.FromRgb(0x3A, 0x20, 0x24)));
+    public static readonly Brush LeftOutRow = Freeze(new SolidColorBrush(Color.FromRgb(0x21, 0x26, 0x30)));
+    public static readonly Brush Bubble = Freeze(new SolidColorBrush(Color.FromRgb(0x26, 0x2C, 0x38)));
 
     private static Brush Freeze(Brush b) { b.Freeze(); return b; }
 
@@ -230,13 +231,19 @@ public class AppSettings
     public int SettingsVersion { get; set; }
 
     private const int CurrentVersion = 2;
-    private static string FilePath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "HistoricRoster", "settings.json");
+    private static string FilePath => AppData.PathOf("settings.json");
+    /// <summary>The file couldn't be read: it's kept as settings.json.bak before the first save replaces it.</summary>
+    private bool _unreadable;
 
     public static AppSettings Load()
     {
         AppSettings s;
-        try { s = File.Exists(FilePath) ? JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath)) ?? new() : new(); }
-        catch { s = new(); }
+        for (var attempt = 1; ; attempt++)
+        {
+            try { s = File.Exists(FilePath) ? JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath)) ?? new() : new(); break; }
+            catch (IOException) when (attempt < 10) { Thread.Sleep(100); } // another program (backup, antivirus) is reading it
+            catch { s = new() { _unreadable = true }; break; }
+        }
         if (s.SettingsVersion < 2)
         {
             // Older settings files: new defaults (Safety Car off, only runnable races listed).
@@ -251,6 +258,8 @@ public class AppSettings
     {
         try
         {
+            if (_unreadable && File.Exists(FilePath)) File.Copy(FilePath, FilePath + ".bak", overwrite: true);
+            _unreadable = false;
             // Through a temporary file: a crash halfway must not lose the settings and keys.
             AppData.WriteText(FilePath, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
         }

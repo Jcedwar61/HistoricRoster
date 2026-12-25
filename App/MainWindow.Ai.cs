@@ -120,7 +120,10 @@ public partial class MainWindow
         {
             // Down from the search box moves into the race list (the arrow keys then move through it).
             if (RaceList.SelectedIndex < 0) RaceList.SelectedIndex = 0;
-            RaceList.Focus();
+            // The row itself: with only the list focused, the next Down starts from the top.
+            RaceList.ScrollIntoView(RaceList.SelectedItem);
+            RaceList.UpdateLayout();
+            ((RaceList.ItemContainerGenerator.ContainerFromItem(RaceList.SelectedItem) as UIElement) ?? RaceList).Focus();
             e.Handled = true;
         }
     }
@@ -252,7 +255,7 @@ public partial class MainWindow
         var text = "The AI thinks you already have these. Use them?\n\n" +
                    string.Join("\n\n", proposals.Take(shown).Select(p => $"• {p.What}  →  {p.Pick}\n   {p.Reason}")) +
                    (proposals.Count > shown ? $"\n\n… and {proposals.Count - shown} more: see the Activity log." : "") +
-                   "\n\nCars are used for this series and season, a track for every race at that circuit. Undo a car by right-clicking it " +
+                   "\n\nCars are used for that real car all season, a track for every race at that circuit. Undo a car by right-clicking it " +
                    "on the grid, a track with Use automatic match.";
         if (MessageBox.Show(this, text, "Find mine with AI", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
         foreach (var p in proposals)

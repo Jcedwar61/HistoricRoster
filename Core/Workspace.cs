@@ -12,8 +12,8 @@ public record WantedItem(string Kind, string? Folder, string? Layout, string Lab
     public IReadOnlyList<DownloadSource> OtherSources => Sources?.Where(s => s.Url != Url).ToList() ?? new List<DownloadSource>();
 
     public bool IsInstalled(string content) => Folder != null && (Kind == "track"
-        ? Directory.Exists(Layout == null ? Path.Combine(content, "tracks", Folder) : Path.Combine(content, "tracks", Folder, Layout))
-        : Directory.Exists(Path.Combine(content, "cars", Folder)));
+        ? ContentLibrary.HasTrack(content, Folder, Layout)
+        : ContentLibrary.HasCar(content, Folder));
 }
 
 /// <summary>

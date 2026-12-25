@@ -15,7 +15,9 @@ public static class TrackChoices
 
     /// <summary>What a rule matches on for this circuit: its source id, or its name when the id is a number-style id.</summary>
     public static string MatchKey(RosterTrack t)
-        => !string.IsNullOrWhiteSpace(t.Key) && !t.Key.Any(char.IsDigit) ? t.Key! : t.Name;
+        => !string.IsNullOrWhiteSpace(t.Key) && !t.Key.Any(char.IsDigit)
+           // The id of a road course can be the oval's.
+           && !new[] { "road course", "roval" }.Any(w => TextFold.Contains(t.Name, w) && !TextFold.Contains(t.Key, w)) ? t.Key! : t.Name;
 
     public static void Set(Workspace ws, RosterTrack track, string folder, string? layout)
     {

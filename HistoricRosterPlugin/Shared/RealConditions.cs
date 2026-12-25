@@ -65,6 +65,9 @@ public static class RealConditions
     private static readonly SemaphoreSlim Lock = new(1, 1);
     private static Dictionary<string, Conditions?>? _cache;
     public static string? CachePath { get; set; }
+    /// <summary>UTC offset in seconds of an IANA time zone at a UTC moment, for hosts where .NET doesn't know IANA names
+    /// (AssettoServer runs with InvariantGlobalization). Null = .NET's own zones.</summary>
+    public static Func<string, DateTime, int?>? ZoneOffset { get; set; }
 
     private static Dictionary<string, Conditions?> LoadCache()
     {
@@ -98,7 +101,8 @@ public static class RealConditions
         if (date.Year < 1940 || date > DateOnly.FromDateTime(DateTime.UtcNow)) return null;
         var pos0 = position ?? (r.Track.Latitude != null && r.Track.Longitude != null ? (r.Track.Latitude.Value, r.Track.Longitude.Value) : null);
         // v4: earlier lookups (no start times or positions; rain from the wettest hour) are not reused.
-        var key = $"v4|{r.Track.Name}|{r.Date}|{r.Time}|{r.UsualLocalTime}|{(pos0 is { } p0 ? $"{p0.Item1:0.00},{p0.Item2:0.00}" : r.Track.Locality)}";
+        // v5, on a server: start times found before it knew the time zones were an hour early in summer.
+        var key = $"{(ZoneOffset != null ? "v5" : "v4")}|{r.Track.Name}|{r.Date}|{r.Time}|{r.UsualLocalTime}|{(pos0 is { } p0 ? $"{p0.Item1:0.00},{p0.Item2:0.00}" : r.Track.Locality)}";
 
         await Lock.WaitAsync(ct);
         try
@@ -181,7 +185,12 @@ public static class RealConditions
         // itself, daylight saving included.
         TimeZoneInfo? zone = null;
         if (tz != null) try { zone = TimeZoneInfo.FindSystemTimeZoneById(tz); } catch { /* unknown id: keep the service's */ }
-        int OffsetAt(DateTime utcMoment) => zone != null ? (int)zone.GetUtcOffset(DateTime.SpecifyKind(utcMoment, DateTimeKind.Utc)).TotalSeconds : offset;
+        int OffsetAt(DateTime utcMoment)
+        {
+            utcMoment = DateTime.SpecifyKind(utcMoment, DateTimeKind.Utc);
+            if (tz != null && ZoneOffset?.Invoke(tz, utcMoment) is { } known) return known;
+            return zone != null ? (int)zone.GetUtcOffset(utcMoment).TotalSeconds : offset;
+        }
 
         TimeSpan start;
         DateTime startUtc;

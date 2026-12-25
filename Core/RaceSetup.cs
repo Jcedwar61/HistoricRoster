@@ -19,7 +19,7 @@ public enum RaceWeekend
 public class RaceSlot
 {
     /// <summary>The car that is actually driven. For a stand-in, an installed car of the same class.</summary>
-    public required ResolvedCar Car { get; init; }
+    public required ResolvedCar Car { get; set; }
     /// <summary>The real car, when it isn't installed and <see cref="Car"/> stands in for it.</summary>
     public ResolvedCar? RealCar { get; init; }
     public bool IsStandIn => RealCar != null;
@@ -99,14 +99,17 @@ public class RaceSetup
 
         var grid = new List<RaceSlot>();
         var leftOut = new List<ResolvedCar>();
+        var starters = StartingGrid.Starters(ordered.Select(c => c.Entry));
         foreach (var car in ordered)
         {
+            if (!starters.Contains(car.Entry)) continue;
             if (grid.Count >= Math.Max(1, maxCars)) { leftOut.Add(car); continue; }
             if (car.Installed) grid.Add(new RaceSlot { Car = car, GridPosition = grid.Count + 1 });
             else if (filler?.Pick(car) is { } standIn) grid.Add(new RaceSlot { Car = standIn, RealCar = car, GridPosition = grid.Count + 1 });
             else leftOut.Add(car);
         }
         if (grid.Count == 0) throw new InvalidOperationException("None of the real cars is installed.");
+        if (library != null) FillLiveries(grid, library);
 
         grid[0].IsPlayer = true;
         var setup = new RaceSetup
@@ -118,6 +121,24 @@ public class RaceSetup
             Laps = RealLaps(content.Roster),
         };
         return setup;
+    }
+
+    /// <summary>Cars that have no livery of their own get the ones used least, so the grid isn't all one colour.</summary>
+    private static void FillLiveries(List<RaceSlot> grid, ContentLibrary library)
+    {
+        foreach (var model in grid.GroupBy(s => s.Car.Model!, StringComparer.OrdinalIgnoreCase))
+        {
+            if (library.Car(model.Key)?.Skins is not { Count: > 0 } skins) continue;
+            var used = model.Where(s => s.Car.Skin != null).GroupBy(s => s.Car.Skin!, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
+            foreach (var s in model.Where(s => string.IsNullOrEmpty(s.Car.Skin)))
+            {
+                var skin = skins.Select(x => x.Folder).OrderBy(x => used.GetValueOrDefault(x))
+                    // Not one made for another driver, as long as there are others.
+                    .ThenBy(x => x.StartsWith(Liveries.GeneratedPrefix, StringComparison.OrdinalIgnoreCase)).First();
+                used[skin] = used.GetValueOrDefault(skin) + 1;
+                s.Car = s.Car with { Skin = skin };
+            }
+        }
     }
 
     /// <summary>The real race distance in laps (the winner's laps).</summary>

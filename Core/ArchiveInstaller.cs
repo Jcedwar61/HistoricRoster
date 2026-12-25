@@ -42,7 +42,11 @@ public static class ArchiveInstaller
                 foreach (var content in contentFolders)
                 {
                     var target = Path.Combine(content, kind, folder);
-                    if (Directory.Exists(target) && !overwrite)
+                    // A folder without a car in it (only liveries, say) isn't the car: it gets the car, and keeps what it had.
+                    // The same for an empty track folder.
+                    var there = kind == "cars" ? ContentLibrary.HasCar(content, folder) : ContentLibrary.HasTrack(content, folder, null);
+                    if (!there && Directory.Exists(target)) AddMissing(target, dir);
+                    if (there && !overwrite)
                     {
                         // The car is already installed: still add the liveries the archive has that you don't.
                         if (kind == "cars") MergeSkins(Path.Combine(dir, "skins"), Path.Combine(target, "skins"), folder, skins);
@@ -137,14 +141,23 @@ public static class ArchiveInstaller
         try { if (Directory.Exists(old)) Directory.Delete(old, recursive: true); } catch { /* leftover only */ }
     }
 
+    private const string Locked = "The archive has a password: extract it yourself, or drag it onto Content Manager.";
+
     private static string? Extract(string archive, string target)
     {
         Directory.CreateDirectory(target);
         if (archive.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
         {
             // ExtractToDirectory refuses entries that would land outside the target folder.
-            ZipFile.ExtractToDirectory(archive, target, overwriteFiles: true);
-            return null;
+            var encrypted = false;
+            try
+            {
+                using (var zip = ZipFile.OpenRead(archive)) encrypted = zip.Entries.Any(e => e.IsEncrypted);
+                if (!encrypted) { ZipFile.ExtractToDirectory(archive, target, overwriteFiles: true); return null; }
+            }
+            // LZMA, BZip2 ...: 7-Zip knows them.
+            catch (InvalidDataException) when (FindSevenZip() != null) { }
+            if (encrypted) return Locked;
         }
 
         var sevenZip = FindSevenZip();
@@ -163,7 +176,7 @@ public static class ArchiveInstaller
             RedirectStandardError = true,
             CreateNoWindow = true,
         };
-        foreach (var arg in new[] { "x", archive, "-o" + target, "-y", "-bso0", "-bsp0" }) psi.ArgumentList.Add(arg);
+        foreach (var arg in new[] { "x", archive, "-o" + target, "-y", "-bso0", "-bsp0", "-p" }) psi.ArgumentList.Add(arg);
         using var p = Process.Start(psi)!;
         // Both pipes are read while it runs (a full pipe would stop it), and a password question gets no answer
         // instead of waiting for one.
@@ -178,7 +191,7 @@ public static class ArchiveInstaller
         if (p.ExitCode == 0) return null;
         var text = $"{errors.GetAwaiter().GetResult()} {output.GetAwaiter().GetResult()}".Trim();
         return text.Contains("password", StringComparison.OrdinalIgnoreCase)
-            ? "The archive has a password: extract it yourself, or drag it onto Content Manager."
+            ? Locked
             : $"7-Zip failed: {text}";
     }
 
@@ -266,6 +279,18 @@ public static class ArchiveInstaller
                     || Directory.EnumerateDirectories(ui).Any(d => File.Exists(Path.Combine(d, "ui_track.json")));
         var hasModel = Directory.EnumerateFiles(dir, "*.kn5").Any() || Directory.EnumerateFiles(dir, "models*.ini").Any();
         return hasUi && hasModel && !File.Exists(Path.Combine(ui, "ui_car.json"));
+    }
+
+    /// <summary>Copies the files the target doesn't have yet.</summary>
+    private static void AddMissing(string source, string target)
+    {
+        foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
+        {
+            var dest = Path.Combine(target, Path.GetRelativePath(source, file));
+            if (File.Exists(dest)) continue;
+            Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+            File.Copy(file, dest);
+        }
     }
 
     private static void CopyDirectory(string source, string target)

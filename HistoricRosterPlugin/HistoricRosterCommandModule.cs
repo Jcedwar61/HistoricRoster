@@ -51,8 +51,10 @@ public class HistoricRosterCommandModule : ACModuleBase
     }
 
     [Command("roster_list")]
-    public void List(string? category = null)
+    public void List([Remainder] string? category = null)
     {
+        category = category?.Trim().Trim('"').Trim();
+        if (category?.Length == 0) category = null;
         var rosters = _store.List()
             .Where(r => category == null || string.Equals(r.Category, category, StringComparison.OrdinalIgnoreCase))
             .ToList();
@@ -120,7 +122,7 @@ public class HistoricRosterCommandModule : ACModuleBase
             if (live.Conditions != null) Say($"Real conditions: {live.Conditions}");
         }
         else Say("No historic roster is running.");
-        if (written != null && written.RosterId != live?.RosterId)
+        if (written != null && !written.IsSameLoad(live))
             Say($"Pending restart: {written.RosterName} (written {written.WrittenAtUtc:yyyy-MM-dd HH:mm} UTC)");
     }
 
@@ -234,12 +236,14 @@ public class HistoricRosterCommandModule : ACModuleBase
     {
         static string Key(string configured, string variable)
             => string.IsNullOrWhiteSpace(configured) ? Environment.GetEnvironmentVariable(variable) ?? "" : configured;
+        static string Model(string configured, AiProvider provider)
+            => string.IsNullOrWhiteSpace(configured) ? AiService.Of(provider).DefaultModel : configured;
         // Free services first; the other free ones only from their environment variable.
         var client = new AiClient(AiService.All.Where(s => s.Free)
             .Select(s => s.Provider == AiProvider.Gemini
-                ? new AiEndpoint(s.Provider, Key(_configuration.GeminiApiKey, s.KeyVariable), _configuration.GeminiModel)
+                ? new AiEndpoint(s.Provider, Key(_configuration.GeminiApiKey, s.KeyVariable), Model(_configuration.GeminiModel, AiProvider.Gemini))
                 : new AiEndpoint(s.Provider, Key("", s.KeyVariable), s.DefaultModel))
-            .Append(new AiEndpoint(AiProvider.Anthropic, Key(_configuration.AnthropicApiKey, "ANTHROPIC_API_KEY"), _configuration.AnthropicModel)));
+            .Append(new AiEndpoint(AiProvider.Anthropic, Key(_configuration.AnthropicApiKey, "ANTHROPIC_API_KEY"), Model(_configuration.AnthropicModel, AiProvider.Anthropic))));
         if (!client.Configured) { Say("No AI is set up: add GeminiApiKey (free, aistudio.google.com) or AnthropicApiKey to the plugin config."); return; }
         if (string.IsNullOrWhiteSpace(question)) { Say("Usage: /roster_ask <question>"); return; }
 
@@ -389,7 +393,7 @@ public class HistoricRosterCommandModule : ACModuleBase
             if (a.Conditions != null) Say($"Real conditions: {a.Conditions}.");
             if (gridOrder == GridOrder.StartingGrid && _configuration.KeepRealGrid)
                 Say("Races start from the real grid, even after practice or qualifying.");
-            Say("Restart the server to apply. /roster_restore undoes this.");
+            Say("Restart the server to apply." + (_configuration.BackupFiles ? " /roster_restore undoes this." : ""));
             foreach (var w in result.Warnings.Take(6)) Say("Warning: " + w);
             ReplyContent(result.Content);
         }
@@ -403,6 +407,7 @@ public class HistoricRosterCommandModule : ACModuleBase
     [Command("roster_restore"), RequireAdmin]
     public void Restore()
     {
+        if (!_configuration.BackupFiles) { Say("Backups are turned off on this server (BackupFiles), so the last load can't be undone."); return; }
         var restored = _installer.RestoreLatestBackups();
         Say(restored.Count == 0
             ? "No backups found."

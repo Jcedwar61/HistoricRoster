@@ -15,6 +15,7 @@ public sealed class TestFolder : IDisposable
 
     public TestFolder()
     {
+        TrackLinks.Enabled = false; // or a PC with Assetto Corsa gets every car it has linked in here
         Directory.CreateDirectory(Path.Combine(Content, "cars"));
         Directory.CreateDirectory(Path.Combine(Content, "tracks"));
         Directory.CreateDirectory(Rosters);

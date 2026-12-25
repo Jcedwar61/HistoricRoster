@@ -48,7 +48,7 @@ public static class RosterIds
     public static string Slugify(string text)
     {
         var sb = new StringBuilder();
-        foreach (var c in text.Normalize(NormalizationForm.FormD).ToLowerInvariant())
+        foreach (var c in TextFold.Decompose(text).ToLowerInvariant())
         {
             if (c is >= 'a' and <= 'z' or >= '0' and <= '9') sb.Append(c);
             else if (char.GetUnicodeCategory(c) == System.Globalization.UnicodeCategory.NonSpacingMark) continue;
@@ -62,6 +62,18 @@ public static class RosterIds
 
 public static class TextFold
 {
+    // AssettoServer runs with InvariantGlobalization, where string.Normalize leaves accents alone: a table works everywhere.
+    private const string Accented = "ÀÁÂÃÄÅÇÈÉÊËÌÍÎÏÑÒÓÔÕÖÙÚÛÜÝàáâãäåçèéêëìíîïñòóôõöùúûüýÿĀāĂăĄąĆćĈĉĊċČčĎďĒēĔĕĖėĘęĚěĜĝĞğĠġĢģĤĥĨĩĪīĬĭĮįİĴĵĶķĹĺĻļĽľŃńŅņŇňŌōŎŏŐőŔŕŖŗŘřŚśŜŝŞşŠšŢţŤťŨũŪūŬŭŮůŰűŲųŴŵŶŷŸŹźŻżŽžǍǎǏǐǑǒǓǔǕǖǗǘǙǚǛǜȀȁȂȃȄȅȆȇȈȉȊȋȌȍȎȏȐȑȒȓȔȕȖȗȘșȚțȞȟȦȧȨȩȪȫȬȭȮȯȰȱȲȳ";
+    private const string Plain = "AAAAAACEEEEIIIINOOOOOUUUUYaaaaaaceeeeiiiinooooouuuuyyAaAaAaCcCcCcCcDdEeEeEeEeEeGgGgGgGgHhIiIiIiIiIJjKkLlLlLlNnNnNnOoOoOoRrRrRrSsSsSsSsTtTtUuUuUuUuUuUuWwYyYZzZzZzAaIiOoUuUuUuUuUuAaAaEeEeIiIiOoOoRrRrUuUuSsTtHhAaEeOoOoOoOoYy";
+
+    /// <summary>The text with accented Latin letters as plain ones, decomposed further where the runtime can.</summary>
+    public static string Decompose(string text)
+        => string.Create(text.Length, text, static (span, t) =>
+        {
+            for (var i = 0; i < span.Length; i++)
+                span[i] = t[i] < 128 || Accented.IndexOf(t[i]) is not (>= 0 and var at) ? t[i] : Plain[at];
+        }).Normalize(NormalizationForm.FormD);
+
     /// <summary>Lowercase without accents, so "Räikkönen" and "Raikkonen" compare equal.</summary>
     public static string Fold(string? text)
     {
@@ -69,7 +81,7 @@ public static class TextFold
         // Most names are plain ASCII, and this runs for every catalog rule of every entry: no normalizing needed there.
         if (System.Text.Ascii.IsValid(text)) return text.ToLowerInvariant();
         var sb = new StringBuilder(text.Length);
-        foreach (var c in text.Normalize(NormalizationForm.FormD))
+        foreach (var c in Decompose(text))
             if (char.GetUnicodeCategory(c) != System.Globalization.UnicodeCategory.NonSpacingMark) sb.Append(char.ToLowerInvariant(c));
         return sb.ToString();
     }

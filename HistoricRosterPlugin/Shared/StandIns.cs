@@ -12,16 +12,19 @@ public class StandInPicker
 {
     private readonly RosterContent _content;
     private readonly ContentLibrary _library;
+    private readonly Func<string, bool> _usable;
     private readonly Dictionary<string, int> _usedModels = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, int> _usedSkins = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> _teamCars = new(StringComparer.OrdinalIgnoreCase);
 
-    public StandInPicker(RosterContent content, ContentLibrary library)
+    /// <param name="usable">Which car folders may be used (a server can't run every car); null = all.</param>
+    public StandInPicker(RosterContent content, ContentLibrary library, Func<string, bool>? usable = null)
     {
         _content = content;
+        _usable = usable ?? (_ => true);
         _library = library;
         // Real cars installed in this race, by team: a team-mate's car is the best stand-in.
-        foreach (var c in content.Cars.Where(c => c.Installed && c.Model != null))
+        foreach (var c in content.Cars.Where(c => c.Installed && c.Model != null && _usable(c.Model)))
         {
             if (!string.IsNullOrWhiteSpace(c.Entry.Team)) _teamCars.TryAdd(c.Entry.Team!.Trim(), c.Model!);
             Use(c.Model!, c.Skin);
@@ -52,7 +55,7 @@ public class StandInPicker
         var entry = missing.Entry;
         var cls = ClassOf(_content.Roster, entry);
         if (cls == null) return null;
-        var pool = _library.Cars.Where(c => string.Equals(c.Category, cls, StringComparison.OrdinalIgnoreCase)).ToList();
+        var pool = _library.Cars.Where(c => string.Equals(c.Category, cls, StringComparison.OrdinalIgnoreCase) && _usable(c.Folder)).ToList();
         if (pool.Count == 0) return null;
 
         var year = _content.Roster.Year;

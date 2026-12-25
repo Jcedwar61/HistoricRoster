@@ -82,7 +82,7 @@
                             <Button x:Name="AiSearchButton" DockPanel.Dock="Right" Content="✦ AI" Style="{StaticResource SmallButton}" Margin="8,0,0,0" Height="34"
                                     Click="AiSearch_Click" ToolTip="Search in plain words with AI, e.g. 'Hakkinen's title-deciding races' or 'wet Le Mans in the 90s'"/>
                             <Grid>
-                                <TextBox x:Name="SearchBox" Padding="30,0,8,0" Height="34" TextChanged="Filter_Changed" KeyDown="SearchBox_KeyDown"
+                                <TextBox x:Name="SearchBox" Padding="30,0,8,0" Height="34" TextChanged="Filter_Changed" PreviewKeyDown="SearchBox_KeyDown"
                                          ToolTip="Search: name, track, year (e.g. 'monza 2006', 'le mans'). Ctrl+Enter asks the AI."/>
                                 <!-- magnifier and placeholder -->
                                 <Path Data="M6,0 A6,6 0 1 1 5.99,0 M10.5,10.5 L14,14" Stroke="{StaticResource Muted}" StrokeThickness="1.6"
@@ -140,7 +140,7 @@
                                     </StackPanel>
                                     <!-- status pill, tinted with its own colour -->
                                     <Grid Grid.Column="1" VerticalAlignment="Center" Margin="8,0,0,0">
-                                        <Border CornerRadius="9" Background="{Binding ReadyBrush}" Opacity="0.12"/>
+                                        <Border CornerRadius="9" Background="{Binding ReadyBrush}" Opacity="0.16"/>
                                         <TextBlock Text="{Binding ReadyText}" Foreground="{Binding ReadyBrush}" FontSize="10.5"
                                                    FontWeight="Bold" Margin="8,2"/>
                                     </Grid>
@@ -369,7 +369,7 @@
                         </Grid>
 
                         <!-- Missing content -->
-                        <Border x:Name="MissingCard" Style="{StaticResource CardBorder}" Background="#FFFCFB" BorderBrush="#F3CFCB" Visibility="Collapsed">
+                        <Border x:Name="MissingCard" Style="{StaticResource CardBorder}" Background="{StaticResource BadSoft}" BorderBrush="{StaticResource BadLine}" Visibility="Collapsed">
                             <StackPanel>
                                 <DockPanel Margin="0,0,0,8">
                                     <Button x:Name="AiMatchButton" Content="Find mine with AI" DockPanel.Dock="Right" Style="{StaticResource SmallButton}"
@@ -416,7 +416,7 @@
                         <Border Style="{StaticResource CardBorder}">
                             <StackPanel>
                                 <TextBlock x:Name="GridTitle" Style="{StaticResource CardTitle}"/>
-                                <Border x:Name="LiveryBar" Background="{StaticResource WarnSoft}" BorderBrush="#F0DDB4" BorderThickness="1" CornerRadius="10"
+                                <Border x:Name="LiveryBar" Background="{StaticResource WarnSoft}" BorderBrush="{StaticResource WarnLine}" BorderThickness="1" CornerRadius="10"
                                         Padding="12,8" Margin="0,0,0,10" Visibility="Collapsed">
                                     <DockPanel>
                                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">

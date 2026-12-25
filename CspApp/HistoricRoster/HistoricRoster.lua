@@ -113,7 +113,7 @@ local function getJson(path, callback)
     if err then callback(err) return end
     if response.status ~= 200 then callback('HTTP ' .. response.status .. ' (is HistoricRosterPlugin enabled on this server?)') return end
     local ok, data = pcall(JSON.parse, response.body)
-    if not ok or data == nil then callback('Invalid response from server') return end
+    if not ok or type(data) ~= 'table' then callback('Invalid response from server') return end
     callback(nil, data)
   end)
 end
@@ -141,6 +141,7 @@ local function loadRoster(id)
   getJson('roster/' .. urlEncode(id), function(err, data)
     if state.selectedId ~= id then return end -- another race was picked meanwhile
     state.loadingRoster = false
+    if data and not data.name then err, data = 'Invalid response from server', nil end
     state.rosterError = err
     state.roster = data
   end)
@@ -169,7 +170,7 @@ local function refreshSoon()
     local id = state.selectedId
     if id then
       getJson('roster/' .. urlEncode(id), function(err, data)
-        if data and state.selectedId == id then state.roster = data end
+        if data and state.selectedId == id then state.roster, state.rosterError = data, nil end
       end)
     end
   end, 1.5)
@@ -252,7 +253,7 @@ local function runTool(items)
     dataCallback = function(err, data) if data ~= nil then addLog(data) end end,
   }, function(err, result)
     state.toolRunning = false
-    if err then addLog('RosterTool: ' .. tostring(err)) else addLog('RosterTool finished.') end
+    if err then addLog('RosterTool: ' .. tostring(err)) elseif result and (result.exitCode or 0) ~= 0 then addLog('RosterTool failed (see above).') else addLog('RosterTool finished.') end
   end)
   if not started then
     state.toolRunning = false
@@ -306,7 +307,9 @@ local function tabRaces()
     return
   end
 
-  ui.textDisabled(string.format('%d rosters', state.list.total or 0))
+  local shown, total = #(state.list.rosters or {}), state.list.total or 0
+  ui.textDisabled(shown < total and string.format('%d rosters, the first %d shown: search or pick a series for the others', total, shown)
+    or string.format('%d rosters', total))
   ui.childWindow('rosterList', vec2(ui.availableSpaceX(), ui.availableSpaceY()), true, function()
     for _, r in ipairs(state.list.rosters or {}) do
       local label = string.format('%s  (%d cars, %s)##%s', r.name, r.cars or 0, r.category or '?', r.id)
@@ -465,15 +468,16 @@ local function tabAdmin()
     if ui.itemHovered() then ui.setTooltip('An installed car of the same class takes a missing real car\'s seat, marked as a stand-in.') end
 
     local pct = tonumber(state.loadPercent)
-    if ui.button('Load this race (restart needed)') then
+    if pct and not (pct >= 0 and pct <= 1000) then pct = nil end -- (also "inf" and "nan")
+    if ui.button('Load this race (restart needed)') and pct then
       local cmd = ('/roster_load %s %s'):format(r.id, state.loadOrder)
-      if pct then cmd = cmd .. ' ' .. math.floor(pct) .. '%' end
+      cmd = cmd .. ' ' .. math.floor(pct) .. '%'
       cmd = cmd .. (state.loadWeather and ' weather' or ' noweather')
       cmd = cmd .. (state.loadStandIns and ' standins' or ' nostandins')
       sendCommand(cmd)
     end
     if not pct then
-      ui.sameLine(); ui.textColored('Distance must be a number', colors.bad)
+      ui.sameLine(); ui.textColored('Distance must be a number from 0 to 1000', colors.bad)
     end
     ui.sameLine()
     if ui.button('Show missing on server') then sendCommand('/roster_content ' .. r.id) end
@@ -537,6 +541,10 @@ local function ourRaceConfig()
   if track == '' then return nil end
   local okId, id = try(ac, 'getTrackID')
   if okId and type(id) == 'string' and id:lower() ~= track then return nil end
+  -- The same track and number of cars, but another race: the car in the Safety Car's place is an ordinary one.
+  local safety = tonumber(str('SAFETY_CAR'))
+  local name = safety and (ac.getDriverName(safety) or ''):lower() or ''
+  if name ~= '' and not name:find('safety car', 1, true) then return nil end
   ourRace.cfg = cfg
   return cfg
 end
@@ -575,13 +583,20 @@ local function loadClasses()
     local ok2, v = pcall(function() return cfg:get('HISTORIC_ROSTER', key, '') end)
     return ok2 and type(v) == 'string' and v ~= '' and v or nil
   end
+  -- One class can be spelled in two ways in a race's entries ("SP7", "SP 7"): the program lists it once.
+  local function key(name) return (name:upper():gsub('%s+', '')) end
+  local known = {}
   for k = 1, 64 do
     local name = str('CLASS_' .. k)
     if not name then break end
     table.insert(classes.list, name)
+    known[key(name)] = name
   end
   if #classes.list < 2 then classes.list = {} return end
-  for i = 0, ac.getSim().carsCount - 1 do classes.of[i] = str('CAR_' .. i .. '_CLASS') end
+  for i = 0, ac.getSim().carsCount - 1 do
+    local name = str('CAR_' .. i .. '_CLASS')
+    classes.of[i] = name and (known[key(name)] or name)
+  end
 end
 
 local function multiClass()
@@ -700,6 +715,8 @@ local function hasSpline() return trackLen() > 100 end
 -- The program can put a Safety Car at the back of the grid of a Historic Roster race. It's Historic Roster's own (see
 -- below): until it's sent out, it's parked in its pit box (no AI input), in every session, or Assetto Corsa would race
 -- it like any other AI car.
+-- Seconds the session has been running for: time spent paused doesn't count.
+local raceClock = 0
 local safetyGuard = { timer = 0, session = -1, startedAt = nil, parked = {} }
 
 -- Parks it: held where it stands at once (no throttle, so it never pulls away), then, once the session has been
@@ -718,11 +735,13 @@ end
 local function parkSafetyCar(i, c)
   local p = safetyGuard.parked[i]
   if not p then
-    p = { since = clock() }
+    p = { since = raceClock }
     safetyGuard.parked[i] = p
   end
-  local inPits = field(c, 'isInPitlane') or field(c, 'isInPit')
-  if not p.moved and not p.driving and not inPits and safetyGuard.startedAt and clock() - safetyGuard.startedAt > 5 then
+  -- (In its box, not just in the pit lane: it would be left standing where the others drive in.)
+  local inPits = field(c, 'isInPit')
+  if inPits == nil then inPits = field(c, 'isInPitlane') end
+  if not p.moved and not p.driving and not inPits and safetyGuard.startedAt and raceClock - safetyGuard.startedAt > 5 then
     local t = field(c, 'pitTransform')
     local pos = t and field(t, 'position')
     if pos and try(physics, 'setCarPosition', i, pos, field(t, 'look')) then
@@ -756,7 +775,7 @@ local function guardSafetyCar(dt)
   if sim.currentSessionIndex ~= safetyGuard.session or restart then
     safetyGuard.session, safetyGuard.startedAt, safetyGuard.parked = sim.currentSessionIndex, nil, {}
   end
-  if sim.isSessionStarted and not safetyGuard.startedAt then safetyGuard.startedAt = clock() end
+  if sim.isSessionStarted and not safetyGuard.startedAt then safetyGuard.startedAt = raceClock end
 
   -- Only in a Historic Roster race: another race's Safety Car belongs to whatever put it there.
   if not ourRaceConfig() then return end
@@ -807,7 +826,11 @@ local function runSafetyCar(dt)
   if scm.timer < 0.5 then return end
   local step = scm.timer
   scm.timer = 0
-  if sessionKind() ~= 'race' or not ourRaceConfig() then return end
+  if sessionKind() ~= 'race' then
+    if scm.phase ~= 'idle' then scRelease() scm.phase = 'idle' end
+    return
+  end
+  if not ourRaceConfig() then return end
   if not raceCars.loaded then loadRaceCars() end
   local scIndex = next(raceCars.safety)
   if scIndex == nil then return end
@@ -820,7 +843,7 @@ local function runSafetyCar(dt)
   end
   local leader = raceLeader()
   if not leader then return end
-  local now, len, laps = clock(), trackLen(), raceLaps()
+  local now, len, laps = raceClock, trackLen(), raceLaps()
   local progress = laps > 0 and ((leader.lapCount or 0) + (leader.splinePosition or 0)) / laps or 0
 
   -- Cars stopped out on the track (not the ones retiring into the pits as in real life).
@@ -860,7 +883,9 @@ local function runSafetyCar(dt)
   if scm.phase == 'out' then
     -- Onto the racing line ahead of the leader, where the camera doesn't see it arrive (after 10 s, anywhere clear).
     scm.placeTries = scm.placeTries + 1
-    local ok, pos = try(ac, 'trackProgressToWorldCoordinate', ((leader.splinePosition or 0) + 800 / len) % 1)
+    -- (On a short oval 800 m ahead is behind him: never more than 40 % of the lap.)
+    local lead = math.min(800, len * 0.4)
+    local ok, pos = try(ac, 'trackProgressToWorldCoordinate', ((leader.splinePosition or 0) + lead / len) % 1)
     if ok and pos and (hiddenFromCamera(scIndex, pos) or scm.placeTries > 20) and clearOf(pos, scIndex) then
       safetyGuard.parked[scIndex] = nil
       holdCar(scIndex, false)
@@ -868,7 +893,7 @@ local function runSafetyCar(dt)
       try(physics, 'setAIPitStopRequest', scIndex, false)
       if try(physics, 'setCarPosition', scIndex, pos, nil) then
         -- Already rolling along the racing line (an AI car placed at a standstill out of its pit box can sit there).
-        local ok2, ahead = try(ac, 'trackProgressToWorldCoordinate', ((leader.splinePosition or 0) + 820 / len) % 1)
+        local ok2, ahead = try(ac, 'trackProgressToWorldCoordinate', ((leader.splinePosition or 0) + (lead + 20) / len) % 1)
         local dir = ok2 and ahead and ahead:clone():sub(pos) or nil
         if dir and dir:length() > 1 then
           try(physics, 'setCarVelocity', scIndex, dir:normalize():scale(SC_KMH / 3.6 * 0.6))
@@ -881,6 +906,10 @@ local function runSafetyCar(dt)
       try(physics, 'engageGear', scIndex, 1)
       try(physics, 'setAILevel', scIndex, 1)
       scm.phase, scm.placedAt, scm.going, scm.virtual = 'lead', now, false, false
+    elseif scm.placeTries > 60 then
+      -- 30 s without a clear spot (a full grid on a short track): virtual instead.
+      scm.phase, scm.virtual, scm.car, scm.placedAt = 'lead', true, nil, now
+      scMessage('VIRTUAL SAFETY CAR', 'Virtual Safety Car: hold your gap.')
     end
   end
   if sc and not scm.virtual and scm.phase ~= 'green' then try(physics, 'preventAIFromRetiring', scIndex) end
@@ -916,12 +945,13 @@ local function runSafetyCar(dt)
 
   if scm.phase == 'green' then
     -- Racing again; the Safety Car heads into its pit box, where the guard parks it.
-    if not sc or field(sc, 'isInPitlane') or field(sc, 'isInPit') or now - scm.since > 90 then scm.phase = 'idle' end
+    if not sc or field(sc, 'isInPit') or now - scm.since > 90 then scm.phase = 'idle' end
     return
   end
 
-  -- The field behind it, in running order: no overtaking (each car held to the car ahead's speed), closing up.
-  table.sort(order, function(a, b) return a.run > b.run end)
+  -- The field behind it, in running order (by race position: a car stalled on the grid is on lap 0 at the end of the
+  -- track, ahead of the leader by distance): no overtaking (each car held to the car ahead's speed), closing up.
+  table.sort(order, function(a, b) return (a.c.racePosition or 999) < (b.c.racePosition or 999) end)
   -- (Until it's moving, and as a virtual Safety Car: every car held to VSC_KMH where it is.)
   local queue = scm.going and not scm.virtual
   if not queue then
@@ -929,17 +959,20 @@ local function runSafetyCar(dt)
   end
   for k, r in ipairs(queue and order or {}) do
     local cap = SC_KMH + 70
+    local toSc = sc and progressDelta(sc.splinePosition or 0, r.c.splinePosition or 0) * len
     if k == 1 then
-      local toSc = sc and scm.phase ~= 'out' and progressDelta(sc.splinePosition or 0, r.c.splinePosition or 0) * len
-      if toSc and toSc > 0 and toSc < 120 then cap = SC_KMH end
+      if toSc and toSc < 120 then cap = SC_KMH end -- (also once he has passed it)
     else
       local ahead = order[k - 1]
       if (ahead.run - r.run) * len < 60 then cap = math.max((ahead.c.speedKmh or SC_KMH) + 5, 60) end
+      if toSc and toSc > 0 and toSc < 120 then cap = math.min(cap, SC_KMH) end
     end
     try(physics, 'setAITopSpeed', r.i, cap)
   end
   if sc and scm.phase ~= 'out' and not scm.virtual then try(physics, 'setAITopSpeed', scIndex, SC_KMH) end
 
+  -- Already in its box on the lap in: it stays there.
+  if scm.phase == 'in' and sc and not scm.virtual and field(sc, 'isInPit') then holdCar(scIndex, true) end
   -- Laps behind it, and back to green.
   if (leader.lapCount or 0) > scm.leaderLap then scm.laps, scm.leaderLap = scm.laps + 1, leader.lapCount or 0 end
   if scm.phase == 'lead' and scm.laps >= 2 and (onTrack == 0 or scm.laps >= 5) then
@@ -959,6 +992,7 @@ local function runSafetyCar(dt)
 end
 
 function script.update(dt)
+  raceClock = raceClock + dt
   -- Every offline session.
   pcall(guardSafetyCar, dt)
   pcall(runSafetyCar, dt)

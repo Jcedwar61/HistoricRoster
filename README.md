@@ -281,11 +281,12 @@ program writes; other races are left alone.
 - **The Safety Car.** **Add a Safety Car** (off by default) puts one (`ferrari_458_s3`, using a
   livery with "safety" in its name when the car has one) at the back of the grid. It never races:
   the in-game app keeps it in its pit box. It's sent out when a car has stood still on the track
-  for 6 seconds (or two cars have), between 3 % and 90 % of the race and no sooner than 4 minutes
+  for 15 seconds (or two cars for 8), between 3 % and 90 % of the race and no sooner than 4 minutes
   after the last one. It joins out of shot ahead of the leader and the field closes up behind it
-  at Safety Car speed. Once the track has been clear for two laps (or after five laps at most), *Safety Car in
-  this lap* is shown, it peels into the pits, and the race goes green when the leader crosses the
-  line. Untick it for a race without a Safety Car; the choice is saved as soon as you change it.
+  at Safety Car speed. Once nothing is stopped on the track and the leader has done
+  two laps behind it (five laps at most), *Safety Car in this lap* is shown, it peels into the
+  pits, and the race goes green when the leader crosses the line. Untick it for a race
+  without a Safety Car; the choice is saved as soon as you change it.
 - The grid is limited to the track's pit boxes (Assetto Corsa's own limit). The Safety Car is
   added on top of the real grid and never takes a real car's place: if every pit box is used by a
   real car, no Safety Car is added and the program says so.
@@ -521,7 +522,10 @@ qualifying set the grid.
 
 Loading is refused if the real track isn't installed on the server. Cars that aren't
 installed are left out and listed, with links, until you install them, unless stand-ins are on.
-`/roster_restore` puts the previous files back.
+`/roster_restore` puts the previous files back (not with `BackupFiles: false`).
+
+Loading is also refused if the server has no entry for the track in `cfg/data_track_params.ini`, and
+cars without a packed `data.acd` are left out: AssettoServer wouldn't start with either.
 
 **Picking your driver.** Players book a real driver's seat with `/roster_seat senna` or
 `/roster_seat #12`. The slot is reserved for their Steam account in `entry_list.ini` from the
@@ -724,7 +728,7 @@ Common options: `--content "<assettocorsa>\content"` (normally found automatical
 | Admin buttons do nothing | Log in as admin in chat (`/admin <password>`). Replies appear in the app log. |
 | "RosterTool not found" in the app | Run `RosterTool install-app` again, or set the path in Settings. |
 | "Needs 7-Zip" | Install 7-Zip, or drag the archive onto Content Manager. |
-| Server won't start after a load | Run `/roster_restore` (or copy back the newest `.bak` files in `cfg`) and check the server log. |
+| Server won't start after a load | Copy the newest `.bak` files in `cfg` back over the originals, start the server and check its log. (`/roster_restore` does the same while the server runs.) |
 | A car I have is "missing" | Run `RosterTool scan`. If it still isn't matched, add a catalog rule for it. |
 | Wrong livery | Set `"skin"` on the entry in a roster file, or on the car's catalog rule. |
 

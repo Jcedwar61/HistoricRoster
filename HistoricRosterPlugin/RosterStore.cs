@@ -30,7 +30,7 @@ public class RosterStore
         _catalogPrefix = Path.GetFileNameWithoutExtension(configuration.CatalogFile);
         Folder = Path.GetFullPath(configuration.RosterFolder);
         CapturedFolder = Path.Combine(Folder, "captured");
-        _databasePath = Path.Combine(Folder, configuration.DatabaseFile);
+        _databasePath = Path.Combine(Folder, configuration.DatabaseFile ?? ""); // (blank = no database)
         Directory.CreateDirectory(Folder);
         SeedBundledFiles();
     }
@@ -59,6 +59,9 @@ public class RosterStore
         var name = Path.GetFileName(path);
         return !name.StartsWith('_')
                && !name.StartsWith(_catalogPrefix, StringComparison.OrdinalIgnoreCase)
+               // The bundled catalog and database are put there under these names, whatever the config uses.
+               && !name.StartsWith("content_catalog", StringComparison.OrdinalIgnoreCase)
+               && !name.Equals(RosterDatabase.DefaultFileName, StringComparison.OrdinalIgnoreCase)
                && !string.Equals(Path.GetFullPath(path), _databasePath, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -66,10 +69,10 @@ public class RosterStore
     public IReadOnlyList<Roster> List()
     {
         var rosters = new List<Roster>();
-        foreach (var file in Directory.EnumerateFiles(Folder, "*.json").Order())
+        // "My race.json" and "my-race.json" have the same id: the one named like the id is the one that opens.
+        foreach (var same in Directory.EnumerateFiles(Folder, "*.json").Order().Where(IsRosterFile).GroupBy(IdOf))
         {
-            if (!IsRosterFile(file)) continue;
-            var roster = TryRead(file);
+            var roster = same.OrderByDescending(f => Path.GetFileNameWithoutExtension(f) == same.Key).Select(TryRead).FirstOrDefault(r => r != null);
             if (roster != null) rosters.Add(roster);
         }
         var ids = rosters.Select(r => r.Id).ToHashSet();
@@ -96,7 +99,7 @@ public class RosterStore
         return List().FirstOrDefault(r => r.Id == id);
     }
 
-    /// <summary>Rosters whose name, id, track, series or year contain every word of the query.</summary>
+    /// <summary>Rosters whose name, id, track, series or year contain every word of the query (accents ignored).</summary>
     public IReadOnlyList<Roster> Find(string query) => Find(List(), query);
 
     public static IReadOnlyList<Roster> Find(IReadOnlyList<Roster> rosters, string query)
@@ -105,7 +108,7 @@ public class RosterStore
         return rosters.Where(r =>
         {
             var text = $"{r.Id} {r.Name} {r.Category} {r.Series} {r.Year} {r.Track?.Name}";
-            return words.All(w => text.Contains(w, StringComparison.OrdinalIgnoreCase));
+            return words.All(w => TextFold.Contains(text, w));
         }).ToList();
     }
 
@@ -124,6 +127,11 @@ public class RosterStore
                 _dbCache = (stamp, rosters);
                 Log.Information("HistoricRoster: loaded {Count} rosters from {Path}", rosters.Count, _databasePath);
                 return rosters;
+            }
+            catch (IOException ex)
+            {
+                Log.Warning("HistoricRoster: {Path} is in use, reading it again later ({Reason})", _databasePath, ex.Message);
+                return _dbCache?.Rosters ?? Array.Empty<Roster>();
             }
             catch (Exception ex)
             {
@@ -248,7 +256,13 @@ public class RosterStore
         if (!file.Exists) return null;
         var (stamp, size) = (file.LastWriteTimeUtc, file.Length);
         if (_files.TryGetValue(path, out var known) && known.Stamp == stamp && known.Size == size) return known.Roster;
-        var roster = Read(path);
+        Roster? roster;
+        try { roster = Read(path); }
+        catch (IOException ex)
+        {
+            Log.Warning("HistoricRoster: {Path} is in use, reading it again later ({Reason})", path, ex.Message);
+            return known.Roster;
+        }
         _files[path] = (stamp, size, roster);
         return roster;
     }
@@ -263,7 +277,7 @@ public class RosterStore
             if (string.IsNullOrWhiteSpace(roster.Name)) roster.Name = roster.Id;
             return roster;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not IOException)
         {
             Log.Warning(ex, "HistoricRoster: skipping invalid roster file {Path}", path);
             return null;

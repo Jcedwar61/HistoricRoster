@@ -25,6 +25,7 @@ foreach ($db in @("$root\rosters\historic_rosters_db.json", "$root\dist\Historic
     }
 }
 
+New-Item -ItemType Directory -Force "$root\dist" | Out-Null
 & $makensis /V2 "/DVERSION=$version" "/DSOURCE=$out" "$PSScriptRoot\HistoricRoster.nsi"
 if ($LASTEXITCODE) { throw 'makensis failed' }
 

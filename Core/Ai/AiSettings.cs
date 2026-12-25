@@ -103,6 +103,10 @@ public class AiSettings
         var service = AiService.Of(p);
         model = string.IsNullOrWhiteSpace(model) ? service.DefaultModel : model.Trim();
         url = string.IsNullOrWhiteSpace(url) ? null : url.Trim();
+        // A key that comes from an environment variable stays there: saved, it would no longer follow the variable.
+        var stored = p switch { AiProvider.OpenAI => OpenAiKeyProtected, AiProvider.DeepSeek => DeepSeekKeyProtected, AiProvider.Anthropic => AnthropicKeyProtected,
+            _ => Services.TryGetValue(p.ToString(), out var old) ? old.KeyProtected : null };
+        if (Unprotect(stored) == null && key == Environment.GetEnvironmentVariable(service.KeyVariable)) key = "";
         switch (p)
         {
             case AiProvider.OpenAI: (OpenAiKey, OpenAiModel, OpenAiUrl) = (key, model, url); break;

@@ -35,6 +35,7 @@ public class HistoricRosterService : IHostedService
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
+        ReserveSeats();
         LiveRoster = MatchActiveRoster();
         if (LiveRoster != null)
             Log.Information("HistoricRoster: running roster {Roster} ({Name})", LiveRoster.RosterId, LiveRoster.RosterName);
@@ -51,6 +52,20 @@ public class HistoricRosterService : IHostedService
         // Without LOOP_MODE the server stops after the last race, and no session follows it.
         HandleResults(_sessionManager.CurrentSession);
         return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// AssettoServer fills a slot's allowed players before it has read the slot's GUID, so none was ever reserved: done
+    /// here, for booked seats and GUIDs written in entry_list.ini by hand.
+    /// </summary>
+    private void ReserveSeats()
+    {
+        foreach (var entry in _serverConfiguration.EntryList.Cars)
+        {
+            if (entry.AllowedGuids.Count > 0 || string.IsNullOrWhiteSpace(entry.Guid)) continue;
+            foreach (var part in entry.Guid.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                if (ulong.TryParse(part, out var guid)) entry.AllowedGuids.Add(guid);
+        }
     }
 
     /// <summary>The roster is "live" only if the server's cars are exactly the ones written for it.</summary>
@@ -90,6 +105,7 @@ public class HistoricRosterService : IHostedService
         client.SendChatMessage($"{LiveRoster.RosterName}: you are driving {slot.Driver}'s {number}{car}" +
                                (string.IsNullOrWhiteSpace(slot.Team) ? "" : $" ({slot.Team})"));
         var real = slot.RealPosition != null ? $"P{slot.RealPosition}" : slot.RealStatus ?? "not classified";
+        if (slot.RealPosition == null && slot.RealStatus == null && slot.RealGrid == null) return; // no results known
         client.SendChatMessage($"Real race: started P{slot.RealGrid?.ToString() ?? "?"}, finished {real}." +
                                (LiveRoster.Conditions != null ? $" Conditions: {LiveRoster.Conditions}." : "") +
                                (_configuration.CompareWithHistory ? " Beat it!" : ""));
@@ -108,8 +124,8 @@ public class HistoricRosterService : IHostedService
         try
         {
             var results = OrderedResults(finished);
-            // Skipped, or nobody got round: nothing to compare or keep.
-            if (results.All(r => r.Result.NumLaps == 0)) return;
+            // Skipped, restarted or stopped before anyone took the flag: not a finished race.
+            if (!results.Any(r => Classified(r.Result))) return;
             if (_configuration.CompareWithHistory && LiveRoster != null) CompareWithHistory(results);
             if (_configuration.CaptureRaceResults) CaptureRace(results, finished);
         }
@@ -163,7 +179,9 @@ public class HistoricRosterService : IHostedService
 
             var real = slot.RealPosition != null ? $"P{slot.RealPosition}" : slot.RealStatus ?? "not classified";
             string verdict;
-            if (yours == null) verdict = $"You weren't classified. {slot.Driver}'s real result: {real}.";
+            if (slot.RealPosition == null && slot.RealStatus == null)
+                verdict = (yours == null ? "You weren't classified" : $"You finished P{yours}") + $" as {slot.Driver}. The real result isn't known.";
+            else if (yours == null) verdict = $"You weren't classified. {slot.Driver}'s real result: {real}.";
             else if (slot.RealPosition == null) verdict = $"You finished P{yours} as {slot.Driver}, who really retired ({real}). Better than history!";
             else
             {

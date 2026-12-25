@@ -349,6 +349,7 @@ public class GeminiLiveryWindow : Window
         _stopApi = false;
         _stop.Visibility = Visibility.Visible;
         var made = 0;
+        var skipped = new List<string>();
         string? error = null;
         try
         {
@@ -357,7 +358,16 @@ public class GeminiLiveryWindow : Window
                 if (_stopApi) break;
                 _list.SelectedItem = row;
                 _list.ScrollIntoView(row);
-                var (texture, png, canvas) = await PrepareAsync(row.Job);
+                string texture, png;
+                GeminiImages.Canvas canvas;
+                try { (texture, png, canvas) = await PrepareAsync(row.Job); }
+                // This car has nothing to paint (and nothing was paid for it); the other drivers' cars can have.
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    skipped.Add(row.Job.Entry.Driver);
+                    _log($"{row.Job.Entry.Driver}: not painted, {ex.Message}");
+                    continue;
+                }
                 await ShowAsync();
                 Say($"Gemini is painting {row.Job.Entry.Driver}'s livery ({made + 1} of {todo.Count}) ...", Ui.Muted);
                 var bytes = await GeminiImages.PaintAsync(key, _ai.GeminiImageModel, GeminiImages.Prompt(_roster, row.Job.Entry, row.Job.CarName, canvas),
@@ -372,6 +382,6 @@ public class GeminiLiveryWindow : Window
         catch (OperationCanceledException) { return; }
         catch (Exception ex) { error = ex.Message; _log("Error: Gemini API: " + ex.Message); }
         finally { _stop.Visibility = Visibility.Collapsed; }
-        Say($"{made} of {todo.Count} painted." + (error != null ? $" Stopped: {error}" : ""), error != null ? Ui.Bad : Ui.Ok);
+        Say($"{made} of {todo.Count} painted." + (skipped.Count > 0 ? $" Their car has no texture to paint: {string.Join(", ", skipped)}." : "") + (error != null ? $" Stopped: {error}" : ""), error != null ? Ui.Bad : skipped.Count > 0 ? Ui.Warn : Ui.Ok);
     }
 }

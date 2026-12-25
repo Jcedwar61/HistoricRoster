@@ -3,7 +3,8 @@ namespace HistoricRosterPlugin;
 /// <summary>
 /// Cars you picked yourself ("I have this car"), kept with your track picks in content_catalog.0-my-choices.json.
 /// That file is read before every other catalog and the first matching rule wins, so the installed car you pick is
-/// used for that real car in that series and season, in every race of it, whatever the automatic matching thinks.
+/// used for that real car in every race of that season, whatever the series and the automatic matching. (A name that's
+/// only a make, or a team, can be another car elsewhere: that pick is for the series it was made in.)
 /// </summary>
 public static class CarChoices
 {
@@ -11,14 +12,17 @@ public static class CarChoices
     public static (string? Car, string? Team) MatchOf(RosterEntry e)
         => !string.IsNullOrWhiteSpace(e.Car) ? (e.Car!.Trim(), null) : (null, e.Team?.Trim());
 
+    /// <summary>The driver, for an entry that has neither a car nor a team.</summary>
+    private static string? DriverOf(RosterEntry e) => MatchOf(e) is (null, null or "") ? e.Driver : null;
+
     private static bool Same(CarRule r, Roster roster, RosterEntry e)
     {
         var (car, team) = MatchOf(e);
-        return string.Equals(r.Category, roster.Category, StringComparison.OrdinalIgnoreCase)
+        static string Name(string? s) => TextFold.Fold(s?.Trim());
+        return (CarRule.NamesOneCar(car) || string.Equals(r.Category, roster.Category, StringComparison.OrdinalIgnoreCase))
                && r.YearFrom == roster.Year && r.YearTo == roster.Year
-               && string.Equals(r.Car, car, StringComparison.OrdinalIgnoreCase)
-               && string.Equals(r.Team, team, StringComparison.OrdinalIgnoreCase)
-               && r.Driver == null;
+               && CarRule.SameCar(r.Car, car) && Name(r.Team) == Name(team)
+               && Name(r.Driver) == Name(DriverOf(e));
     }
 
     /// <summary>Use the installed car folder <paramref name="model"/> for this real car (and its season).</summary>
@@ -33,7 +37,8 @@ public static class CarChoices
             YearFrom = roster.Year,
             YearTo = roster.Year,
             Car = car,
-            Team = team,
+            Team = string.IsNullOrEmpty(team) ? null : team,
+            Driver = DriverOf(entry),
             Model = model,
             Kunos = model.StartsWith("ks_", StringComparison.OrdinalIgnoreCase),
             Note = $"Chosen in Historic Roster for the {roster.Year} {car ?? team} ({roster.Category})",
@@ -50,5 +55,13 @@ public static class CarChoices
     }
 
     public static string? Get(Workspace ws, Roster roster, RosterEntry entry)
-        => TrackChoices.Load(ws).Cars.FirstOrDefault(r => Same(r, roster, entry))?.Model;
+        => TrackChoices.Load(ws).Cars.Where(r => Same(r, roster, entry))
+            .OrderByDescending(r => string.Equals(r.Category, roster.Category, StringComparison.OrdinalIgnoreCase)).FirstOrDefault()?.Model;
+
+    /// <summary>Where a pick for this car is used: "in every 2026 race with that car", or "in every 2011 LMP1 race".</summary>
+    public static string ScopeOf(Roster roster, RosterEntry entry)
+    {
+        var races = CarRule.NamesOneCar(MatchOf(entry).Car) ? "race with that car" : $"{roster.Category} race".Trim();
+        return $"in every {(roster.Year is { } y ? $"{y} " : "")}{races}";
+    }
 }

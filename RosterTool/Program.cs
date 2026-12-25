@@ -272,7 +272,7 @@ int Race()
                         ?? throw new InvalidOperationException($"No car starts from P{gridPos} (the grid has {setup.Grid.Count} installed cars)."));
     if (cli.Get("name") is { } myName) setup.PlayerName = myName;
     if (cli.GetInt("laps") is { } laps) setup.Laps = Math.Max(1, laps);
-    if (cli.GetInt("ai-level") is { } ai) setup.AiLevel = ai;
+    if (cli.GetInt("ai-level") is { } ai) setup.AiLevel = ai is >= 50 and <= 100 ? ai : throw new InvalidOperationException("--ai-level is 50 to 100.");
     if (cli.GetInt("distance") is { } pct) setup.Laps = RaceSetup.LapsFor(roster, pct);
     setup.ApplySkill();
     if (cli.Has("weekend")) setup.Weekend = RaceWeekend.QualifyingAndRace;
@@ -302,7 +302,7 @@ int Race()
         }
     }
     if (cli.Get("time") is { } hhmm)
-        setup.TimeOfDay = TimeSpan.TryParse(hhmm, CultureInfo.InvariantCulture, out var t) && t < TimeSpan.FromDays(1) ? t
+        setup.TimeOfDay = TimeSpan.TryParse(hhmm, CultureInfo.InvariantCulture, out var t) && t >= TimeSpan.Zero && t < TimeSpan.FromDays(1) ? t
             : throw new InvalidOperationException("--time takes a local start time like 20:30.");
     if (setup.NeedsCspForTime && !apps.Csp)
         Console.WriteLine($"WARNING: a {setup.TimeOfDay:hh\\:mm} start needs Custom Shaders Patch; plain AC only shows 08:00-18:00.");
@@ -479,5 +479,6 @@ record Cli(string? Command, List<string> Positional, Dictionary<string, string?>
 
     public string? Get(string key) => Options.TryGetValue(key, out var v) ? v : null;
     public bool Has(string key) => Options.ContainsKey(key);
-    public int? GetInt(string key) => int.TryParse(Get(key), out var v) ? v : null;
+    public int? GetInt(string key) => !Has(key) ? null : int.TryParse(Get(key), out var v) ? v
+        : throw new InvalidOperationException($"--{key} takes a whole number{(Get(key) is { } given ? $", not \"{given}\"" : "")}.");
 }

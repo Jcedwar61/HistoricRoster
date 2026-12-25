@@ -32,7 +32,7 @@ public record ResolverOptions
 public record DownloadSource(string Name, string Url);
 
 /// <param name="Model">The real car's AC folder, or null when no AC folder is known for it yet.</param>
-/// <param name="Match">How the model was found: "entry" (roster names it), "catalog" (a catalog rule), or "none".</param>
+/// <param name="Match">How the model was found: "choice" (you picked it), "entry" (roster names it), "catalog" (a catalog rule), or "none".</param>
 /// <param name="DownloadUrl">Where to get the real car.</param>
 public record ResolvedCar(RosterEntry Entry, string? Model, string? Skin, bool Installed, bool Kunos, string DownloadUrl,
     string Label, string Match)
@@ -141,13 +141,21 @@ public class ContentResolver
     /// </summary>
     private static void MakeExact(ContentCatalog picks)
     {
-        foreach (var car in picks.Cars) car.Exact = true;
-        foreach (var track in picks.Tracks) track.Exclude ??= OtherVersions(track.Match);
+        foreach (var car in picks.Cars) car.Exact = car.Picked = true;
+        foreach (var track in picks.Tracks)
+        {
+            track.Picked = true;
+            // (The note has the circuit's full name: "Chosen in Historic Roster for Las Vegas Strip Street Circuit".)
+            track.Exclude ??= OtherVersions(track.Match.Append(track.Note ?? "").ToList(), OtherPlaces);
+        }
     }
 
+    /// <summary>Words that make a circuit another one in the same town: the Strip isn't Las Vegas Motor Speedway.</summary>
+    private static readonly string[] OtherPlaces = { "speedway", "raceway", "street", "strip", "nordschleife", "belle isle", "bayfront", "convention center" };
+
     /// <summary>What a rule for these circuits must not catch: the road course of an oval, or another place with its name in it.</summary>
-    public static List<string> OtherVersions(IReadOnlyCollection<string> match)
-        => new[] { "road course", "roval", "homestead" }.Where(w => !match.Any(m => TextFold.Contains(m, w))).ToList();
+    public static List<string> OtherVersions(IReadOnlyCollection<string> match, params string[] more)
+        => new[] { "road course", "roval", "homestead" }.Concat(more).Where(w => !match.Any(m => TextFold.Contains(m, w))).ToList();
 
     /// <summary>Resolves a roster. Pass a catalog loaded once with <see cref="LoadCatalog"/> when resolving many rosters.</summary>
     public RosterContent Resolve(Roster roster, ContentCatalog? preloadedCatalog = null)
@@ -167,24 +175,34 @@ public class ContentResolver
         bool Installed(string folder)
         {
             if (!known.TryGetValue(folder, out var there))
-                known[folder] = there = Directory.Exists(Path.Combine(_options.ContentFolder, "cars", folder));
+                known[folder] = there = ContentLibrary.HasCar(_options.ContentFolder, folder);
             return there;
         }
 
         HashSet<string>? words = null;
         var rules = seasonRules.Where(r => r.Matches(roster.Category, roster.Year, entry, ref words)).ToList();
-        // The entry's own model wins; otherwise the first catalog rule naming an INSTALLED AC folder of this real car,
+        // A rule that only knows the team or the series ("Walker Racing", a "DTM 2019" mod) isn't for another make's car.
+        // (NASCAR's truck makes are often wrong in the results; its rules go by the model.)
+        if (entry.Car != null && roster.Category != "NASCAR")
+            rules.RemoveAll(r => !r.Picked && r.Driver == null && Clean(r.Model) is { } m && !CarMakes.Share(entry.Car, r.Car)
+                                 && CarMakes.Differ(entry.Car, $"{m} {library?.Car(m)?.Name} {library?.Car(m)?.Brand}"));
+        // The car you picked wins over everything while it's installed, a pick made in this series over another one's.
+        var picked = rules.Where(r => r.Picked && Clean(r.Model) is { } m && Installed(m))
+            .OrderByDescending(r => string.Equals(r.Category, roster.Category, StringComparison.OrdinalIgnoreCase)).FirstOrDefault();
+        // Then the entry's own model; otherwise the first catalog rule naming an INSTALLED AC folder of this real car,
         // else the first rule naming any folder (reported as missing).
-        var modelRule = Clean(entry.Model) == null
+        var modelRule = picked ?? (Clean(entry.Model) == null
             ? rules.FirstOrDefault(r => Clean(r.Model) is { } m && Installed(m))
               ?? rules.FirstOrDefault(r => Clean(r.Model) != null)
-            : null;
-        var model = Clean(entry.Model) ?? Clean(modelRule?.Model);
-        var match = Clean(entry.Model) != null ? "entry" : model != null ? "catalog" : "none";
+            : null);
+        var model = Clean(picked?.Model) ?? Clean(entry.Model) ?? Clean(modelRule?.Model);
+        var match = picked != null ? "choice" : Clean(entry.Model) != null ? "entry" : model != null ? "catalog" : "none";
         var installed = model != null && Installed(model);
 
         // Livery of the real car: roster/catalog skin, else the installed skin with this car's number/driver/team.
-        var skin = Clean(entry.Skin) ?? Clean(modelRule?.Skin)
+        // (The roster's livery is one of the car it names, not of the one you picked instead.)
+        var otherCar = picked != null && Clean(entry.Model) is { } own && !own.Equals(model, StringComparison.OrdinalIgnoreCase);
+        var skin = (otherCar ? null : Clean(entry.Skin)) ?? Clean(modelRule?.Skin)
                    ?? (installed ? library?.SkinFor(model!, entry) : null)
                    ?? Clean(_options.FallbackSkin);
         var kunos = modelRule?.Kunos == true || (model?.StartsWith("ks_", StringComparison.OrdinalIgnoreCase) ?? false);
@@ -239,7 +257,7 @@ public class ContentResolver
     {
         var rules = catalog.Tracks.Where(r => r.Matches(track, year, category)).ToList();
         bool TrackInstalled(TrackRule r) => Clean(r.Folder) is { } f
-            && Directory.Exists(Clean(r.Layout) is { } l ? Path.Combine(_options.ContentFolder, "tracks", f, l) : Path.Combine(_options.ContentFolder, "tracks", f));
+            && ContentLibrary.HasTrack(_options.ContentFolder, f, Clean(r.Layout));
         // First rule naming an installed track, else the first naming any track (reported as missing).
         var folderRule = Clean(track.Folder) == null
             ? rules.FirstOrDefault(TrackInstalled) ?? rules.FirstOrDefault(r => Clean(r.Folder) != null)
@@ -255,7 +273,7 @@ public class ContentResolver
         if (folder != null)
         {
             var trackDir = Path.Combine(_options.ContentFolder, "tracks", folder);
-            installed = layout == null ? Directory.Exists(trackDir) : Directory.Exists(Path.Combine(trackDir, layout));
+            installed = ContentLibrary.HasTrack(_options.ContentFolder, folder, layout);
         }
 
         var label = track.Name + (folder != null ? $" [{folder}{(layout != null ? "/" + layout : "")}]" : "");
@@ -268,7 +286,7 @@ public class ContentResolver
     }
 
     /// <summary>Reads "pitboxes" from the track's ui_track.json, if present.</summary>
-    private int? ReadPitBoxes(string folder, string? layout)
+    public int? ReadPitBoxes(string folder, string? layout)
     {
         var ui = layout == null
             ? Path.Combine(_options.ContentFolder, "tracks", folder, "ui", "ui_track.json")

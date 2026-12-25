@@ -5,7 +5,8 @@ public class Roster
 {
     /// <summary>File-safe id: lowercase letters, digits, '-' and '_'. Also the file name without .json.</summary>
     public string Id { get; set; } = "";
-    public string Name { get; set; } = "";
+    public string Name { get => _name; set => _name = value ?? ""; }
+    private string _name = "";
     /// <summary>F1, GT1, LMP1, GT3, NASCAR, ... Used to pick catalog rules and fallback models.</summary>
     public string? Category { get; set; }
     public string? Series { get; set; }
@@ -22,15 +23,24 @@ public class Roster
     /// <summary>Where the data came from (URL, book, "captured on server"). Shown with /roster_info.</summary>
     public string? Source { get; set; }
     public string? Notes { get; set; }
-    /// <summary>Never null, also when a hand-written file says "entries": null.</summary>
-    public List<RosterEntry> Entries { get => _entries; set => _entries = value ?? new(); }
+    /// <summary>Never null and without empty entries, also when a hand-written file says "entries": null or [null].</summary>
+    public List<RosterEntry> Entries
+    {
+        get => _entries;
+        set
+        {
+            _entries = value ?? new();
+            _entries.RemoveAll(e => e is null);
+        }
+    }
     private List<RosterEntry> _entries = new();
 }
 
 public class RosterTrack
 {
-    /// <summary>Real circuit name, e.g. "Circuit de Barcelona-Catalunya".</summary>
-    public string Name { get; set; } = "";
+    /// <summary>Real circuit name, e.g. "Circuit de Barcelona-Catalunya". Never null, whatever a hand-written file says.</summary>
+    public string Name { get => _name; set => _name = value ?? ""; }
+    private string _name = "";
     /// <summary>Source id, e.g. Jolpica circuitId "catalunya". Also used for catalog matching.</summary>
     public string? Key { get; set; }
     /// <summary>Town/city of the circuit, e.g. "Melbourne". Also used for catalog matching.</summary>
@@ -48,7 +58,9 @@ public class RosterTrack
 
 public class RosterEntry
 {
-    public string Driver { get; set; } = "";
+    /// <summary>Never null, whatever a hand-written file says.</summary>
+    public string Driver { get => _driver; set => _driver = value ?? ""; }
+    private string _driver = "";
     public string? Team { get; set; }
     public string? Number { get; set; }
     public string? Nation { get; set; }
@@ -84,6 +96,8 @@ public class ActiveRoster
     public string RosterId { get; set; } = "";
     public string RosterName { get; set; } = "";
     public DateTime WrittenAtUtc { get; set; }
+    /// <summary>The same race written at the same moment: loading it again (other laps, other cars) needs another restart.</summary>
+    public bool IsSameLoad(ActiveRoster? other) => other != null && other.RosterId == RosterId && other.WrittenAtUtc == WrittenAtUtc;
     public string EntryListPath { get; set; } = "";
     public string? TrackFolder { get; set; }
     public string? TrackLayout { get; set; }
