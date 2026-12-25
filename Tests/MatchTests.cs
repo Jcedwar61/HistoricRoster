@@ -133,4 +133,21 @@ public class MatchTests
         new RosterDatabase { Rosters = new() { old } }.Repair();
         Assert.Equal(("88", null), (old.Entries[0].Number, old.Entries[0].Car));
     }
+
+    [Theory]
+    [InlineData("Joe Nemechek2", "Joe Nemechek")]
+    [InlineData("Hélio Castroneves W W2", "Hélio Castroneves")]
+    [InlineData("Scott Dixon W 1", "Scott Dixon")]
+    [InlineData("Craig Smith / Will Bamber2 / Graeme Dowsett3", "Craig Smith / Will Bamber / Graeme Dowsett")]
+    [InlineData("Dale Earnhardt Jr.", "Dale Earnhardt Jr.")]
+    [InlineData("J. J. Yeley", "J. J. Yeley")]
+    [InlineData("Bubba Wallace", "Bubba Wallace")]
+    public void Footnotes_AreNotPartOfTheName(string stored, string name) => Assert.Equal(name, RosterDatabase.WithoutMarks(stored));
+
+    [Fact] public void DriverWhoFailedToQualifyOneCar_IsInTheRaceOnce()
+    {
+        var r = Race("NASCAR", 1997, null, null, null, new() { Driver = "Joe Nemechek", Number = "73", Position = 27, GridPosition = 38, Laps = 196 }, new() { Driver = "Joe Nemechek", Number = "42" }, new() { Driver = "Rick Mast", Number = "75" }, new() { Driver = "Jeff Gordon", Number = "24", Position = 1 });
+        new RosterDatabase { Rosters = new() { r } }.Repair();
+        Assert.Equal(new[] { "73", "75", "24" }, r.Entries.Select(e => e.Number));
+    }
 }
