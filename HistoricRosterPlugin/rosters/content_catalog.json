@@ -200,6 +200,9 @@
     { "match": ["albert_park", "albert park", "melbourne"], "folder": "fn_albertpark", "search": "Albert Park" },
 
     // ---------------- Link only (folder name depends on the mod you install) ----------------
+    { "match": ["eastern creek"], "folder": "rmi_sydney_motorsport_park", "layout": "gardner", "search": "Eastern Creek Raceway", "note": "Sydney Motorsport Park's name until 2012" },
+    { "match": ["long pond"], "folder": "aa_pocono", "search": "Pocono Raceway", "note": "Pocono Raceway, listed by its town" },
+    { "match": ["elkhart lake"], "folder": "lilski_road_america", "search": "Road America", "note": "Road America, listed by its town" },
     { "match": ["villeneuve", "montreal"], "url": "https://www.overtake.gg/downloads/circuit-gilles-villeneuve-montr%C3%A9al-qu%C3%A9bec-canada.4439/" },
     { "match": ["suzuka"], "yearFrom": 1987, "yearTo": 2002, "url": "https://www.overtake.gg/downloads/suzuka-circuit-1988.61905/" },
     { "match": ["charlotte"], "url": "https://www.overtake.gg/downloads/mountain-peak-charlotte-speedway.25103/", "note": "Oval and road course" },

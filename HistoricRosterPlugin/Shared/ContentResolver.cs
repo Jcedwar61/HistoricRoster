@@ -145,17 +145,28 @@ public class ContentResolver
         foreach (var track in picks.Tracks)
         {
             track.Picked = true;
+            RoadCourse(track);
             // (The note has the circuit's full name: "Chosen in Historic Roster for Las Vegas Strip Street Circuit".)
-            track.Exclude ??= OtherVersions(track.Match.Append(track.Note ?? "").ToList(), OtherPlaces);
+            var named = track.Match.Append(track.Note ?? "").ToList();
+            track.OtherPlaces = track.Exclude == null ? OtherPlaces.Where(w => !named.Any(m => TextFold.Contains(m, w))).ToList() : null;
+            track.Exclude ??= OtherVersions(named);
         }
+    }
+
+    /// <summary>Up to 1.14 a pick for F1's road course at Indianapolis (2000 to 2007) was saved under the oval's id: its layout tells.</summary>
+    public static void RoadCourse(TrackRule pick)
+    {
+        const string name = "Indianapolis Motor Speedway road course";
+        if (pick.Match is ["indianapolis"] && System.Text.RegularExpressions.Regex.IsMatch($"{pick.Folder} {pick.Layout}", @"f1|gp|road|200\d", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+            pick.Match = new List<string> { name };
     }
 
     /// <summary>Words that make a circuit another one in the same town: the Strip isn't Las Vegas Motor Speedway.</summary>
     private static readonly string[] OtherPlaces = { "speedway", "raceway", "street", "strip", "nordschleife", "belle isle", "bayfront", "convention center" };
 
     /// <summary>What a rule for these circuits must not catch: the road course of an oval, or another place with its name in it.</summary>
-    public static List<string> OtherVersions(IReadOnlyCollection<string> match, params string[] more)
-        => new[] { "road course", "roval", "homestead" }.Concat(more).Where(w => !match.Any(m => TextFold.Contains(m, w))).ToList();
+    public static List<string> OtherVersions(IReadOnlyCollection<string> match)
+        => new[] { "road course", "roval", "homestead" }.Where(w => !match.Any(m => TextFold.Contains(m, w))).ToList();
 
     /// <summary>Resolves a roster. Pass a catalog loaded once with <see cref="LoadCatalog"/> when resolving many rosters.</summary>
     public RosterContent Resolve(Roster roster, ContentCatalog? preloadedCatalog = null)
@@ -186,6 +197,12 @@ public class ContentResolver
         if (entry.Car != null && roster.Category != "NASCAR")
             rules.RemoveAll(r => !r.Picked && r.Driver == null && Clean(r.Model) is { } m && !CarMakes.Share(entry.Car, r.Car)
                                  && CarMakes.Differ(entry.Car, $"{m} {library?.Car(m)?.Name} {library?.Car(m)?.Brand}"));
+        // A driver of an imported season who drove another team's car that day: that team's, not the usual one.
+        if (roster.Category == "F1" && entry.Team != null)
+            rules.RemoveAll(r => !r.Picked && r is { Driver: not null, Team: null, Model: not null }
+                                 && seasonRules.Where(t => t.Team != null && t.Driver == null && t.Category == "F1" && t.YearFrom == t.YearTo
+                                                           && string.Equals(t.Model, r.Model, StringComparison.OrdinalIgnoreCase)).ToList() is { Count: > 0 } teams
+                                 && !teams.Any(t => t.Matches(roster.Category, roster.Year, entry)));
         // The car you picked wins over everything while it's installed, a pick made in this series over another one's.
         var picked = rules.Where(r => r.Picked && Clean(r.Model) is { } m && Installed(m))
             .OrderByDescending(r => string.Equals(r.Category, roster.Category, StringComparison.OrdinalIgnoreCase)).FirstOrDefault();

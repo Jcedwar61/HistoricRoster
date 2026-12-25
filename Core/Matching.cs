@@ -11,7 +11,7 @@ public static class CarNames
         "acf", "hy", "gt", "gt1", "gt2", "gt3", "gt4", "gte", "gtd", "lmp", "lmp1", "lmp2", "lmp3", "lmh", "lmdh", "hypercar",
         "supercars", "supercar", "v8", "atcc", "vasc", "imsa", "wec", "elms", "race", "racing", "version", "spec", "edition",
         "mod", "by", "the", "team", "series", "car", "cars", "pack", "and", "de", "of", "championship", "season",
-        "lmgt3", "realspec", "bop", "tcr", "dtm",
+        "lmgt3", "realspec", "bop", "tcr", "dtm", "road", "oval",
     };
 
     /// <summary>
@@ -212,7 +212,13 @@ public static class TrackMatcher
         "ring", "race", "racing", "sports", "car", "cup", "series", "full", "new",
         // Shared by circuits all over the world: "Phillip Island" isn't "Union Island".
         "mile", "airport", "valley", "island", "paradise", "world", "club", "lake", "twin", "arena", "permanente",
+        "streets", "long", "authentic", "usa",
     };
+
+    /// <summary>In a town's address, not the town: "New South Wales" isn't "Oran Park South".</summary>
+    private static readonly string[] Regions = { "north", "south", "east", "west", "wales" };
+    /// <summary>Places with several circuits: alone, they don't say which one.</summary>
+    private static readonly string[] WidePlaces = { "california", "chicago", "coast" };
 
     private static HashSet<string> Words(string? text)
         => ContentLibrary.Tokens(TextFold.Fold(text).Replace('_', ' ').Replace('-', ' '))
@@ -230,26 +236,32 @@ public static class TrackMatcher
         => track.Key == null || track.Key.StartsWith("nascar-track", StringComparison.OrdinalIgnoreCase) ? new() : Words(track.Key);
 
     private static bool IsOval(string text) => Regex.IsMatch(text, @"speedway|\boval\b");
-    private static bool IsStreet(string text) => Regex.IsMatch(text, @"\bstreet\b|\bstrip\b|\bstadt\b");
+    private static bool IsStreet(string text) => Regex.IsMatch(text, @"\bstreets?\b|\bstrip\b|\bstadt\b|vegas grand prix");
 
     /// <summary>What <see cref="Score"/> needs of an installed track, worked out once: it's compared with every circuit.</summary>
-    private record Installed(TrackInfo Info, HashSet<string> Words, HashSet<string> Named, bool Oval, bool Street, bool OvalName, bool RoadName)
+    private record Installed(TrackInfo Info, HashSet<string> Words, HashSet<string> Named, bool Oval, bool Street, bool OvalName, bool RoadName, bool Raceway, bool Infield, int? Year)
     {
         public static Installed From(TrackInfo t)
         {
             var text = TextFold.Fold($"{t.Name} {t.City} {t.Folder} {t.Layout}");
             var name = TextFold.Fold($"{t.Name} {t.Folder}");
             return new Installed(t, InstalledWords(t), TrackMatcher.Words($"{t.Name} {Regex.Replace(t.Folder, @"^[A-Za-z0-9]{1,4}_", "")}"),
-                IsOval(text), IsStreet(text), IsOval(name), Regex.IsMatch(name, @"\broad\b|grand ?prix|\bgp\b"));
+                IsOval(text), IsStreet(text), IsOval(name), Regex.IsMatch(name, @"\broad\b|grand ?prix|\bgp\b"),
+                name.Contains("raceway"), text.Contains("infield"),
+                Regex.Match(text, @"(?<!\d)(19|20)\d\d(?!\d)") is { Success: true } y ? int.Parse(y.Value) : null);
         }
     }
+
+    /// <summary>Made for drifting, karts, rallycross or free roaming, or a fictional place named after the real one: no circuit races there.</summary>
+    private static bool NotForRaces(TrackInfo t)
+        => Regex.IsMatch(TextFold.Fold($"{t.Name} {t.Folder} {t.Layout}").Replace('_', ' '), @"\bdrift|\bfd\b|\bd1\b|\btouge\b|rallycross|\brx\b|\bkart|\bparking\b|odawara|free ?roam|point to point");
 
     /// <summary>
     /// How well an installed track's words match a real circuit's (higher is better), 0 when it isn't that circuit:
     /// most of the real name's words, or the results API's own circuit id ("interlagos"), or nearly all of the mod's
     /// words plus half of the real ones. Ovals never match road or street circuits, and the other way round.
     /// </summary>
-    private static double Score(HashSet<string> real, HashSet<string> key, bool oval, bool street, bool roadCourse, bool stockCars, Installed t)
+    private static double Score(HashSet<string> real, HashSet<string> own, HashSet<string> key, bool oval, bool street, bool roadCourse, bool stockCars, List<int> years, Installed t)
     {
         // The words first: nearly every pair ends here.
         var mine = t.Words;
@@ -258,6 +270,16 @@ public static class TrackMatcher
         // The match has to come from the track's own name or folder, not just its town field.
         if (!common.Any(w => w.Length >= 4 && t.Named.Contains(w))) return 0;
 
+        double Weight(string w) => w.Length >= 5 ? 3 : w.Length == 4 ? 2 : 1;
+        // "California Coast" isn't California Speedway.
+        if (!(street && t.Street) && common.Where(own.Contains).All(WidePlaces.Contains) && t.Named.Where(own.Contains).Sum(Weight) <= t.Named.Sum(Weight) * 0.5) return 0;
+
+        if (t.Infield && !roadCourse) return 0;
+        if (street && t.Raceway && !t.Street) return 0;
+        // Street circuits move: the Las Vegas of 1981 isn't that of 2023.
+        if (street && t.Year is { } made && years.Count > 0 && years.All(y => Math.Abs(y - made) > 20)) return 0;
+        // ...and the Brno of 1965 isn't today's.
+        if (t.Year is { } old && years.Count > 0 && years.All(y => y - old > 30)) return 0;
         if (oval && t.Street) return 0;
         if (street && t.Oval && !t.Street) return 0;
         // A sports-car or F1 circuit isn't an oval mod (Road Atlanta isn't Atlanta Motor Speedway).
@@ -265,10 +287,9 @@ public static class TrackMatcher
         // ...and an oval isn't a road circuit mod (Atlanta Motor Speedway isn't Road Atlanta).
         if (oval && !roadCourse && t.RoadName && !t.OvalName) return 0;
 
-        double Weight(string w) => w.Length >= 5 ? 3 : w.Length == 4 ? 2 : 1;
         var realCover = common.Sum(Weight) / real.Sum(Weight);
         var mineCover = common.Sum(Weight) / Math.Max(1, mine.Sum(Weight));
-        var keyHit = key.Any(w => w.Length >= 4 && mine.Contains(w)) && key.Where(mine.Contains).Sum(Weight) >= key.Sum(Weight) * 0.5;
+        var keyHit = key.Any(w => w.Length >= 4 && mine.Contains(w)) && key.Where(mine.Contains).Sum(Weight) > key.Sum(Weight) * 0.5;
         var ok = realCover >= 0.6 || keyHit || (mineCover >= 0.75 && realCover >= 0.5);
         return ok ? realCover + mineCover + (keyHit ? 1 : 0) : 0;
     }
@@ -285,9 +306,10 @@ public static class TrackMatcher
         if (categories.Contains("F1") && !roadCourse && realText.Contains("speedway")) // the Indianapolis 500 of 1950 to 1960
             b += Regex.IsMatch(l, @"road|course|\bgp\b|grand ?prix|\bf1\b") ? -3 : Regex.IsMatch(l, @"oval|indy ?500|speedway|brickyard") ? 3 : 0;
         else if (categories.Contains("F1")) b += Regex.IsMatch(l, @"\bgp\b|grand ?prix|\bf1\b|\bfull\b") ? 3 : 0;
-        if (categories.Any(c => c is "LMP1" or "Hypercar" or "GT1" or "GT3" or "GTE" or "Group C" or "GT4" or "Sportscar"))
+        if (categories.Any(c => c is "Supercars" or "LMP1" or "Hypercar" or "GT1" or "GT3" or "GTE" or "Group C" or "GT4" or "Sportscar"))
             b += Regex.IsMatch(l, @"endurance|24 ?h|\bwec\b|\bfull\b|\bgp\b") ? 3 : 0;
-        if (Regex.IsMatch(l, @"drift|drag|rally|kart|reverse|\bpit\b|parking|touge|national|club|short|sprint|demo")) b -= 4;
+        if (Regex.IsMatch(l, @"drift|drag|rally|kart|reverse|\bpit\b|parking|touge|national|club|short|sprint|demo|\bfe\b|formula ?e\b|\bmoto\b|(north|south) circuit")) b -= 4;
+        if (!roadCourse && categories.Any(c => c is "IndyCar" or "F1") && Regex.IsMatch(l, @"indy ?500")) b += 1; // not the stock cars' version
         if (Regex.IsMatch(l, @"(19|20)\d\d")) b -= 1; // season-specific variants: the plain layout first
         return b;
     }
@@ -297,22 +319,26 @@ public static class TrackMatcher
         // One rule per real circuit AND series: Indianapolis is an oval for NASCAR but the road course for F1.
         var real = rosters.Where(r => r.Track is { Name.Length: > 0 })
             .GroupBy(r => (r.Track!.Name, r.Category))
-            .Select(g => (Track: g.First().Track!, Category: g.Key.Category))
+            .Select(g => (Track: g.First().Track!, Category: g.Key.Category, Years: g.Select(r => r.Year ?? 0).Where(y => y > 0).Distinct().ToList()))
             .ToList();
-        var installed = lib.Tracks.Select(Installed.From).ToList();
+        var installed = lib.Tracks.Where(t => !NotForRaces(t)).Select(Installed.From).ToList();
         var rules = new List<TrackRule>();
-        foreach (var (track, category) in real)
+        foreach (var (track, category, years) in real)
         {
             var realText = TextFold.Fold($"{track.Name} {track.Key}");
-            var words = Words($"{track.Name} {track.Locality}");
+            var words = Words(track.Locality);
+            words.ExceptWith(Regions);
+            words.UnionWith(Words(track.Name));
             var key = KeyWords(track);
             words.UnionWith(key);
-            if (words.Count == 0) continue;
+            var own = Words(track.Name);
+            own.UnionWith(key);
+            if (words.Count == 0 || realText.Contains("vegas grand prix")) continue; // (Las Vegas 2007: downtown, not the Strip)
             var categories = new[] { category };
             var (oval, street, roadCourse) = (IsOval(realText), IsStreet(realText), Regex.IsMatch(realText, @"road course|roval"));
 
             // Best folder by name match, then the layout that suits the races held there.
-            var scored = installed.Select(t => (t.Info, Score: Score(words, key, oval, street, roadCourse, category == "NASCAR", t)))
+            var scored = installed.Select(t => (t.Info, Score: Score(words, own, key, oval, street, roadCourse, category == "NASCAR", years, t)))
                 .Where(x => x.Score > 0).ToList();
             if (scored.Count == 0) continue;
             // A folder with a layout suited to these races beats an equally named one without (an oval for stock cars).

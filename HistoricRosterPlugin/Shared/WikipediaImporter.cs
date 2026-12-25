@@ -312,9 +312,9 @@ public class WikipediaImporter
                 car = Col(t, "chassis", "car", "vehicle", "make", "manufacturer"), laps = Col(t, "laps"),
                 status = Col(t, "time/retired", "reason", "status", "time", "retired");
 
-            // "Car" heads the start numbers in some tables.
+            // "Car" heads the start numbers in some tables, next to a "Make" or "Manufacturer".
             if (car >= 0 && t.Rows.Where(r => car < r.Count && r[car].Length > 0).Select(r => r[car]).ToList() is { Count: > 0 } cells
-                && cells.All(c => Regex.IsMatch(c, @"^#?\d{1,3}$"))) (no, car) = (no >= 0 ? no : car, -1);
+                && cells.All(c => Regex.IsMatch(c, @"^#?\d{1,3}$"))) (no, car) = (no >= 0 ? no : car, Col(t, "make", "manufacturer"));
 
             // A table with its own winner while the race so far has one is the next race.
             var hasWinner = pos >= 0 && t.Rows.Any(r => pos < r.Count && r[pos] == "1");

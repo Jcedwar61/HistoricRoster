@@ -48,6 +48,9 @@ public class RosterDatabase
                 var series = WikiSeasonImporter.Series.First(s => s.Key == (r.Id.StartsWith("cart-", StringComparison.Ordinal) ? "cart" : "indycar"));
                 foreach (var e in r.Entries) (e.Number, e.Car) = (e.Number ?? e.Car?.TrimStart('#'), series.DefaultCar?.Invoke(r.Year ?? 0));
             }
+            if (r.Category == "NASCAR")
+                foreach (var e in r.Entries) // "1996 88"
+                    if (e.Car != null && Regex.Match(e.Car, @"^(?:19|20)\d\d #?(\d{1,3})$") is { Success: true } start) (e.Number, e.Car) = (e.Number ?? start.Groups[1].Value, null);
             if (r.Category is not ("NASCAR" or "IndyCar")) continue;
 
             // Tables of qualifying races come one after the other, each from its own winner on.
