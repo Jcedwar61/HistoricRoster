@@ -1,3 +1,4 @@
+using System.Globalization;
 using AssettoServer.Network.Tcp;
 using AssettoServer.Server;
 using AssettoServer.Server.Configuration;
@@ -47,6 +48,8 @@ public class HistoricRosterService : IHostedService
     {
         _sessionManager.SessionChanged -= OnSessionChanged;
         _entryCarManager.ClientConnected -= OnClientConnected;
+        // Without LOOP_MODE the server stops after the last race, and no session follows it.
+        HandleResults(_sessionManager.CurrentSession);
         return Task.CompletedTask;
     }
 
@@ -95,16 +98,20 @@ public class HistoricRosterService : IHostedService
     private void OnSessionChanged(SessionManager sender, SessionChangedEventArgs args)
     {
         KeepRealGrid(args);
+        HandleResults(args.PreviousSession);
+    }
 
-        var finished = args.PreviousSession;
+    private void HandleResults(SessionState? finished)
+    {
         if (finished?.Configuration.Type != SessionType.Race || finished.Results == null) return;
 
         try
         {
             var results = OrderedResults(finished);
-            if (results.Count == 0) return;
+            // Skipped, or nobody got round: nothing to compare or keep.
+            if (results.All(r => r.Result.NumLaps == 0)) return;
             if (_configuration.CompareWithHistory && LiveRoster != null) CompareWithHistory(results);
-            if (_configuration.CaptureRaceResults) CaptureRace(results);
+            if (_configuration.CaptureRaceResults) CaptureRace(results, finished);
         }
         catch (Exception ex)
         {
@@ -124,14 +131,19 @@ public class HistoricRosterService : IHostedService
         Log.Information("HistoricRoster: race starts from the real grid of {Roster}", LiveRoster.RosterId);
     }
 
+    /// <summary>True when the driver took the flag. RacePos can't tell: it counts from 0, so 0 is the winner as well as
+    /// "no lap done yet".</summary>
+    private static bool Classified(EntryCarResult r) => r.HasCompletedLastLap && r.NumLaps > 0;
+
     /// <summary>Classified finishers first (by RacePos), then everyone else by laps completed.</summary>
     private List<(byte SessionId, EntryCarResult Result)> OrderedResults(SessionState session)
     {
         var cars = _entryCarManager.EntryCars;
         return session.Results!
             .Where(r => !string.IsNullOrWhiteSpace(r.Value.Name) && r.Key < cars.Length)
-            .OrderBy(r => r.Value.RacePos > 0 ? r.Value.RacePos : uint.MaxValue)
+            .OrderBy(r => Classified(r.Value) ? r.Value.RacePos : uint.MaxValue)
             .ThenByDescending(r => r.Value.NumLaps)
+            .ThenBy(r => r.Value.TotalTime)
             .Select(r => (r.Key, r.Value))
             .ToList();
     }
@@ -144,7 +156,7 @@ public class HistoricRosterService : IHostedService
         (string Name, string Driver, int Gain)? best = null;
         foreach (var (sessionId, result) in results)
         {
-            int? yours = result.RacePos > 0 ? ++finish : null;
+            int? yours = Classified(result) ? ++finish : null;
             var car = cars[sessionId];
             var slot = SlotFor(car);
             if (slot == null) continue;
@@ -166,22 +178,23 @@ public class HistoricRosterService : IHostedService
             _entryCarManager.BroadcastChat($"Biggest gain on history: {b.Name} as {b.Driver}, +{b.Gain} places.");
     }
 
-    private void CaptureRace(List<(byte SessionId, EntryCarResult Result)> results)
+    private void CaptureRace(List<(byte SessionId, EntryCarResult Result)> results, SessionState session)
     {
         var cars = _entryCarManager.EntryCars;
-        var track = _serverConfiguration.Server.Track;
+        // (Server.Track can have the CSP version in front: "csp/2144/../monza".)
+        var track = _serverConfiguration.CSPTrackOptions.Track;
         var layout = _serverConfiguration.Server.TrackConfig;
         var now = DateTime.Now;
         var historic = LiveRoster != null ? _store.Get(LiveRoster.RosterId) : null;
         var roster = new Roster
         {
-            Id = RosterIds.Slugify($"server-{now:yyyy-MM-dd-HHmm}-{Path.GetFileName(track)}"),
-            Name = $"Server race {now:yyyy-MM-dd HH:mm} - {(historic != null ? historic.Name : Path.GetFileName(track))}",
+            Id = RosterIds.Slugify(string.Create(CultureInfo.InvariantCulture, $"server-{now:yyyy-MM-dd-HHmm}-{Path.GetFileName(track)}")),
+            Name = string.Create(CultureInfo.InvariantCulture, $"Server race {now:yyyy-MM-dd HH:mm}") + $" - {(historic != null ? historic.Name : Path.GetFileName(track))}",
             // Kept apart from the real races; the real race's category is kept as the series.
             Category = RosterStore.CapturedCategory,
             Series = historic?.Category,
             Year = now.Year,
-            Date = now.ToString("yyyy-MM-dd"),
+            Date = now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
             Track = new RosterTrack
             {
                 Name = Path.GetFileName(track),
@@ -192,7 +205,9 @@ public class HistoricRosterService : IHostedService
             Notes = LiveRoster != null ? $"Run with historic roster '{LiveRoster.RosterId}'" : null,
         };
 
-        var grid = 1;
+        // The grid the race started from, counting only the cars that raced.
+        var raced = results.Select(r => r.SessionId).ToHashSet();
+        var grid = (session.Grid ?? cars).Select(c => c.SessionId).Where(raced.Contains).ToList();
         var finish = 1;
         foreach (var (sessionId, result) in results)
         {
@@ -208,9 +223,9 @@ public class HistoricRosterService : IHostedService
                 Car = slot?.Car,
                 Model = car.Model,
                 Skin = car.Skin,
-                GridPosition = grid++,
-                Position = result.RacePos > 0 ? finish++ : null,
-                Status = result.HasCompletedLastLap ? "Finished" : "Not classified",
+                GridPosition = grid.IndexOf(sessionId) is >= 0 and var place ? place + 1 : null,
+                Position = Classified(result) ? finish++ : null,
+                Status = Classified(result) ? "Finished" : "Not classified",
                 Laps = (int)result.NumLaps,
                 Guid = _configuration.CaptureGuids && result.Guid != 0 ? result.Guid.ToString() : null,
                 Ballast = car.Ballast,

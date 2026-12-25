@@ -11,7 +11,7 @@ public static class RaceSeries
     public static string? Group(Roster r)
     {
         var s = r.Series ?? "";
-        if (Regex.IsMatch(s, @"\bIMSA\b|American Le Mans|United SportsCar|^24 Hours of Daytona$|^12 Hours of Sebring$|^Petit Le Mans$", RegexOptions.IgnoreCase))
+        if (Regex.IsMatch(s, @"\bIMSA\b|American Le Mans|United SportsCar|^24 Hours of Daytona$|^12 Hours of Sebring$|^Petit Le Mans$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
             return "IMSA";
         if (s.Contains("World Endurance", StringComparison.OrdinalIgnoreCase)) return "WEC";
         if (s == "DTM") return "DTM";

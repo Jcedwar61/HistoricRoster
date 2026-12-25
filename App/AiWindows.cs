@@ -9,86 +9,102 @@ using HistoricRosterPlugin.Ai;
 
 namespace HistoricRosterApp;
 
-/// <summary>Enter the API keys, pick the models, test the connection.</summary>
+/// <summary>Enter the API keys, pick the models, test the connection. Free services first, paid ones below.</summary>
 public class AiSettingsWindow : Window
 {
+    private record Fields(PasswordBox Key, ComboBox Model, TextBox Url);
+    private record UseItem(AiUse Use, string Text) { public override string ToString() => Text; }
+
     private readonly AiSettings _s;
-    private readonly PasswordBox _openAiKey = new() { Padding = new Thickness(4, 3, 4, 3) };
-    private readonly ComboBox _openAiModel = new() { IsEditable = true };
-    private readonly TextBox _openAiUrl = new() { Padding = new Thickness(4, 3, 4, 3) };
-    private readonly PasswordBox _deepSeekKey = new() { Padding = new Thickness(4, 3, 4, 3) };
-    private readonly ComboBox _deepSeekModel = new() { IsEditable = true };
-    private readonly TextBox _deepSeekUrl = new() { Padding = new Thickness(4, 3, 4, 3) };
-    private readonly PasswordBox _anthropicKey = new() { Padding = new Thickness(4, 3, 4, 3) };
-    private readonly ComboBox _anthropicModel = new() { IsEditable = true };
-    private readonly TextBox _anthropicUrl = new() { Padding = new Thickness(4, 3, 4, 3) };
-    private readonly ComboBox _preferred = new() { ItemsSource = new[] { "OpenAI", "DeepSeek", "Anthropic" } };
-    private readonly CheckBox _fallback = new() { Content = "If it fails or has no key, use the other service" };
+    private readonly Dictionary<AiProvider, Fields> _fields = new();
+    private readonly ComboBox _use = new() { Width = 380 };
+    private readonly ComboBox _preferred = new() { Width = 120, ItemsSource = AiService.All.Where(s => !s.Free).Select(s => s.Name).ToList() };
+    private readonly CheckBox _fallback = new() { Content = "If that one fails, use the other paid services" };
     private readonly CheckBox _colours = new() { Content = "Generated liveries use each team's real colour (asks the AI)" };
     private readonly TextBlock _status = Dlg.Text("", 12);
 
     public AiSettingsWindow(AiSettings settings)
     {
         _s = settings;
-        Title = "AI settings (OpenAI, DeepSeek, Anthropic)"; Width = 640; SizeToContent = SizeToContent.Height;
-        WindowStartupLocation = WindowStartupLocation.CenterOwner; ShowInTaskbar = false; ResizeMode = ResizeMode.NoResize;
+        Title = "AI settings"; Width = 700; Height = 860; MinWidth = 520; MinHeight = 400;
+        MaxHeight = SystemParameters.WorkArea.Height;
+        WindowStartupLocation = WindowStartupLocation.CenterOwner; ShowInTaskbar = false;
         SetResourceReference(BackgroundProperty, "Bg");
 
-        _openAiKey.Password = settings.OpenAiKey;
-        _openAiModel.ItemsSource = new[] { "gpt-5-mini", "gpt-5", "gpt-5-nano", "gpt-4.1-mini", "gpt-4o-mini" };
-        _openAiModel.Text = settings.OpenAiModel;
-        _openAiUrl.Text = settings.OpenAiUrl ?? "";
-        _deepSeekKey.Password = settings.DeepSeekKey;
-        _deepSeekModel.ItemsSource = new[] { "deepseek-chat", "deepseek-reasoner" };
-        _deepSeekModel.Text = settings.DeepSeekModel;
-        _deepSeekUrl.Text = settings.DeepSeekUrl ?? "";
-        _anthropicKey.Password = settings.AnthropicKey;
-        _anthropicModel.ItemsSource = new[] { "claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-5-5" };
-        _anthropicModel.Text = settings.AnthropicModel;
-        _anthropicUrl.Text = settings.AnthropicUrl ?? "";
-        _preferred.SelectedItem = settings.Preferred is "DeepSeek" or "Anthropic" ? settings.Preferred : "OpenAI";
+        _use.ItemsSource = new[]
+        {
+            new UseItem(AiUse.FreeFirst, "Free services first, paid ones when those can't"),
+            new UseItem(AiUse.FreeOnly, "Free services only"),
+            new UseItem(AiUse.PaidFirst, "Paid services first"),
+        };
+        _use.SelectedItem = _use.Items.Cast<UseItem>().First(u => u.Use == settings.Use);
+        _preferred.SelectedItem = AiService.All.FirstOrDefault(s => !s.Free && s.Provider.ToString() == settings.Preferred)?.Name ?? "OpenAI";
         _fallback.IsChecked = settings.Fallback;
         _colours.IsChecked = settings.TeamColours;
 
-        var root = new StackPanel { Margin = new Thickness(16) };
-        root.Children.Add(Dlg.Text(
-            "With an API key, Historic Roster can use AI to: write race previews and race reports, find which of your installed cars and " +
-            "tracks are the real ones, search races in plain words, give generated liveries the real team colours, and answer questions " +
-            "about the program in the Ask AI window. Only the data of the feature you use is sent (race, grid, your installed car/track names " +
-            "or your question), and only when you use it. Keys are stored encrypted for your Windows user.", 12, color: Ui.Muted));
+        var body = new StackPanel { Margin = new Thickness(0, 0, 8, 0) };
+        body.Children.Add(Dlg.Text(
+            "Historic Roster can use AI to write race previews and race reports, find which of your installed cars and tracks are the real " +
+            "ones, search races in plain words, give generated liveries the real team colours, and answer questions in the Ask AI window. " +
+            "One free key is enough; with several, one takes over when another's daily limit is used up, and database answers are compared. " +
+            "Only the data of the feature you use is sent (race, grid, your installed car/track names or your question), and only when you " +
+            "use it. Free services may use what is sent to improve their models. Keys are stored encrypted for your Windows user.", 12, color: Ui.Muted));
 
-        root.Children.Add(Section("OpenAI", "platform.openai.com/api-keys", _openAiKey, _openAiModel, _openAiUrl, () => Endpoint(AiProvider.OpenAI)));
-        root.Children.Add(Section("DeepSeek", "platform.deepseek.com/api_keys", _deepSeekKey, _deepSeekModel, _deepSeekUrl, () => Endpoint(AiProvider.DeepSeek)));
-        root.Children.Add(Section("Anthropic", "console.anthropic.com/settings/keys", _anthropicKey, _anthropicModel, _anthropicUrl, () => Endpoint(AiProvider.Anthropic)));
+        var which = Row("Use", _use);
+        body.Children.Add(which);
 
-        var pref = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 6) };
-        pref.Children.Add(new TextBlock { Text = "Use first", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0), Foreground = Ui.Muted });
-        _preferred.Width = 120;
-        pref.Children.Add(_preferred);
-        root.Children.Add(pref);
-        root.Children.Add(_fallback);
+        body.Children.Add(Dlg.Text("Free", 15, bold: true));
+        foreach (var service in AiService.All.Where(s => s.Free)) body.Children.Add(Section(service));
+        var paid = new StackPanel();
+        foreach (var service in AiService.All.Where(s => !s.Free)) paid.Children.Add(Section(service));
+        paid.Children.Add(Row("Use first", _preferred));
+        paid.Children.Add(_fallback);
+        body.Children.Add(new Expander
+        {
+            Header = Dlg.Text("Paid", 15, bold: true), Content = paid, Margin = new Thickness(0, 4, 0, 4),
+            IsExpanded = AiService.All.Any(s => !s.Free && settings.Endpoint(s.Provider).Usable),
+        });
         _colours.Margin = new Thickness(0, 6, 0, 8);
-        root.Children.Add(_colours);
-        root.Children.Add(_status);
+        body.Children.Add(_colours);
 
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 8, 0, 0) };
         buttons.Children.Add(Dlg.Button("Cancel", (_, _) => DialogResult = false, isCancel: true));
         buttons.Children.Add(Dlg.Button("Save", (_, _) => { Save(); DialogResult = true; }, primary: true));
+
+        var root = new DockPanel { Margin = new Thickness(16) };
+        DockPanel.SetDock(buttons, Dock.Bottom);
+        DockPanel.SetDock(_status, Dock.Bottom);
         root.Children.Add(buttons);
+        root.Children.Add(_status);
+        root.Children.Add(new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
         Content = root;
     }
 
-    private AiEndpoint Endpoint(AiProvider p) => p switch
+    private static StackPanel Row(string label, FrameworkElement e)
     {
-        AiProvider.OpenAI => new AiEndpoint(p, _openAiKey.Password, _openAiModel.Text, NullIfEmpty(_openAiUrl.Text)),
-        AiProvider.DeepSeek => new AiEndpoint(p, _deepSeekKey.Password, _deepSeekModel.Text, NullIfEmpty(_deepSeekUrl.Text)),
-        _ => new AiEndpoint(p, _anthropicKey.Password, _anthropicModel.Text, NullIfEmpty(_anthropicUrl.Text)),
-    };
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 8) };
+        row.Children.Add(new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0), Foreground = Ui.Muted });
+        row.Children.Add(e);
+        return row;
+    }
+
+    private AiEndpoint Endpoint(AiProvider p)
+    {
+        var f = _fields[p];
+        return new AiEndpoint(p, f.Key.Password, f.Model.Text, NullIfEmpty(f.Url.Text));
+    }
 
     private static string? NullIfEmpty(string s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
 
-    private UIElement Section(string name, string keyPage, PasswordBox key, ComboBox model, TextBox url, Func<AiEndpoint> endpoint)
+    private UIElement Section(AiService service)
     {
+        var name = service.Name;
+        var saved = _s.Endpoint(service.Provider);
+        var key = new PasswordBox { Password = saved.ApiKey };
+        var model = new ComboBox { IsEditable = true, ItemsSource = service.Models, Text = saved.Model };
+        var url = new TextBox { Text = saved.BaseUrl ?? "" };
+        _fields[service.Provider] = new Fields(key, model, url);
+
         var g = new Grid { Margin = new Thickness(0, 0, 0, 4) };
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(90) });
         g.ColumnDefinitions.Add(new ColumnDefinition());
@@ -102,7 +118,8 @@ public class AiSettingsWindow : Window
         }
         Row(0, "API key", key);
         Row(1, "Model", model);
-        url.ToolTip = "Leave empty for the official address. Any OpenAI-compatible address works (e.g. a proxy or Azure OpenAI).";
+        url.ToolTip = "Leave empty for the official address." +
+                      (service.Provider == AiProvider.Anthropic ? "" : " Any OpenAI-compatible address works (e.g. a proxy or Azure OpenAI).");
         Row(2, "Address", url);
 
         var actions = new StackPanel { Orientation = Orientation.Horizontal };
@@ -110,35 +127,40 @@ public class AiSettingsWindow : Window
         test.SetResourceReference(StyleProperty, "SmallButton");
         test.Click += async (_, _) =>
         {
-            var ep = endpoint();
+            var ep = Endpoint(service.Provider);
             if (!ep.Usable) { _status.Text = $"{name}: enter a key and a model first."; _status.Foreground = Ui.Bad; return; }
             _status.Text = $"Testing {name} ..."; _status.Foreground = Ui.Muted;
+            test.IsEnabled = false;
             try
             {
                 var reply = await AiClient.TestAsync(ep);
                 _status.Text = $"{name} works ({ep.Model} replied: \"{reply.Trim()}\")."; _status.Foreground = Ui.Ok;
             }
-            catch (Exception ex) { _status.Text = $"{name} test failed: {ex.Message}"; _status.Foreground = Ui.Bad; }
+            catch (Exception ex) { _status.Text = $"Test failed: {ex.Message}"; _status.Foreground = Ui.Bad; }
+            finally { test.IsEnabled = true; }
         };
         var models = new Button { Content = "List models", Margin = new Thickness(0, 0, 6, 0) };
         models.SetResourceReference(StyleProperty, "SmallButton");
         models.Click += async (_, _) =>
         {
-            var ep = endpoint();
+            var ep = Endpoint(service.Provider);
             if (string.IsNullOrWhiteSpace(ep.ApiKey)) { _status.Text = $"{name}: enter the key first."; _status.Foreground = Ui.Bad; return; }
+            models.IsEnabled = false;
             try
             {
                 var text = model.Text;
                 var list = await AiClient.ListModelsAsync(ep);
                 model.ItemsSource = list;
                 model.Text = text;
-                _status.Text = $"{name}: {list.Count} models listed; pick one in the Model box."; _status.Foreground = Ui.Ok;
+                _status.Text = $"{name}: {list.Count} models listed; pick one in the Model box." + (service.Free ? " Not all of them are free." : "");
+                _status.Foreground = Ui.Ok;
             }
-            catch (Exception ex) { _status.Text = $"{name}: {ex.Message}"; _status.Foreground = Ui.Bad; }
+            catch (Exception ex) { _status.Text = ex.Message; _status.Foreground = Ui.Bad; }
+            finally { models.IsEnabled = true; }
         };
-        var getKey = new Button { Content = "Get a key" };
+        var getKey = new Button { Content = service.Free ? "Get a free key" : "Get a key", ToolTip = service.KeyPage };
         getKey.SetResourceReference(StyleProperty, "SmallButton");
-        getKey.Click += (_, _) => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://" + keyPage) { UseShellExecute = true });
+        getKey.Click += (_, _) => { if (WebLinks.Open(service.KeyPage) is { } problem) { _status.Text = problem; _status.Foreground = Ui.Bad; } };
         actions.Children.Add(test);
         actions.Children.Add(models);
         actions.Children.Add(getKey);
@@ -146,22 +168,16 @@ public class AiSettingsWindow : Window
 
         var box = new StackPanel();
         box.Children.Add(Dlg.Text(name.ToUpperInvariant(), 11, bold: true, color: Ui.Muted));
+        box.Children.Add(Dlg.Text(service.Note, 12, color: Ui.Muted));
         box.Children.Add(g);
         return Dlg.Card(box);
     }
 
     private void Save()
     {
-        _s.AnthropicKey = _anthropicKey.Password;
-        _s.AnthropicModel = string.IsNullOrWhiteSpace(_anthropicModel.Text) ? AiEndpoint.AnthropicDefaultModel : _anthropicModel.Text.Trim();
-        _s.AnthropicUrl = NullIfEmpty(_anthropicUrl.Text);
-        _s.OpenAiKey = _openAiKey.Password;
-        _s.OpenAiModel = string.IsNullOrWhiteSpace(_openAiModel.Text) ? AiEndpoint.OpenAiDefaultModel : _openAiModel.Text.Trim();
-        _s.OpenAiUrl = NullIfEmpty(_openAiUrl.Text);
-        _s.DeepSeekKey = _deepSeekKey.Password;
-        _s.DeepSeekModel = string.IsNullOrWhiteSpace(_deepSeekModel.Text) ? AiEndpoint.DeepSeekDefaultModel : _deepSeekModel.Text.Trim();
-        _s.DeepSeekUrl = NullIfEmpty(_deepSeekUrl.Text);
-        _s.Preferred = _preferred.SelectedItem as string ?? "OpenAI";
+        foreach (var (p, f) in _fields) _s.Set(p, f.Key.Password, f.Model.Text, f.Url.Text);
+        _s.Use = (_use.SelectedItem as UseItem)?.Use ?? AiUse.FreeFirst;
+        _s.Preferred = AiService.All.FirstOrDefault(s => s.Name == _preferred.SelectedItem as string)?.Provider.ToString() ?? nameof(AiProvider.OpenAI);
         _s.Fallback = _fallback.IsChecked == true;
         _s.TeamColours = _colours.IsChecked == true;
     }
@@ -185,7 +201,7 @@ public class AiTextWindow : Window
         SetResourceReference(BackgroundProperty, "Bg");
 
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 10, 0, 0) };
-        buttons.Children.Add(Dlg.Button("Copy", (_, _) => { try { Clipboard.SetText(_text.Text); } catch { } }));
+        buttons.Children.Add(Dlg.Button("Copy", (_, _) => { Dlg.Copy(() => Clipboard.SetText(_text.Text)); }));
         buttons.Children.Add(Dlg.Button("Close", (_, _) => Close(), primary: true, isCancel: true));
 
         var root = new DockPanel { Margin = new Thickness(14) };
@@ -204,7 +220,8 @@ public class AiTextWindow : Window
         {
             try
             {
-                await foreach (var piece in write(_cts.Token)) { _text.AppendText(piece); _text.ScrollToEnd(); }
+                var sb = new StringBuilder();
+                await foreach (var piece in write(_cts.Token)) { _text.Text = Dlg.PlainText(sb.Append(piece).ToString()); _text.ScrollToEnd(); }
                 _status.Text = $"Written by {client.LastUsed}. AI can get facts wrong; check anything important.";
             }
             catch (OperationCanceledException) { }
@@ -314,7 +331,7 @@ public class AiChatWindow : Window
             await foreach (var piece in _ai.ChatAsync(_system, _history, _cts.Token))
             {
                 sb.Append(piece);
-                answer.Text = sb.ToString();
+                answer.Text = Dlg.PlainText(sb.ToString());
                 _scroll.ScrollToEnd();
             }
             _status.Text = $"Answered by {_ai.Client.LastUsed}.";
@@ -338,8 +355,8 @@ public class AiChatWindow : Window
 }
 
 /// <summary>
-/// "Find online with AI": the best download options for each missing car and track, found by OpenAI (web search)
-/// and DeepSeek, with every link checked. Results appear as each item is done.
+/// "Find online with AI": the best download options for each missing car and track, found by the AI services in use,
+/// with every link checked. Results appear as each item is done.
 /// </summary>
 public class ModOptionsWindow : Window
 {
@@ -396,7 +413,7 @@ public class ModOptionsWindow : Window
                     var result = await find(s.r, _cts.Token);
                     Show(s.box, result, get);
                 }
-                catch (OperationCanceledException) { return; }
+                catch (OperationCanceledException) when (_cts.IsCancellationRequested) { return; }
                 catch (Exception ex)
                 {
                     s.box.Children.RemoveAt(1);
@@ -409,7 +426,7 @@ public class ModOptionsWindow : Window
         };
     }
 
-    private static void Show(StackPanel box, ModOptions result, Action<ModRequest, ModOption> get)
+    private void Show(StackPanel box, ModOptions result, Action<ModRequest, ModOption> get)
     {
         box.Children.RemoveAt(1);
         if (result.Options.Count == 0)
@@ -418,7 +435,7 @@ public class ModOptionsWindow : Window
         {
             var row = new DockPanel { Margin = new Thickness(0, 2, 0, 6) };
             var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Top };
-            var open = Dlg.Button("Open", (_, _) => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(o.Url) { UseShellExecute = true }));
+            var open = Dlg.Button("Open", (_, _) => Dlg.OpenWeb(this, o.Url));
             open.ToolTip = o.Url;
             actions.Children.Add(open);
             if (o.LinkState != "search")

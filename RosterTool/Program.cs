@@ -66,9 +66,19 @@ Workspace Ws()
 
 Roster FindRoster(Workspace ws, string idOrFile)
     => File.Exists(idOrFile)
-        ? JsonSerializer.Deserialize<Roster>(File.ReadAllText(idOrFile), RosterJson.Options)!
+        ? ReadRoster(idOrFile)
         : ws.LoadRosters().FirstOrDefault(r => r.Id == idOrFile.ToLowerInvariant())
           ?? throw new InvalidOperationException($"Roster '{idOrFile}' not found in {ws.RostersFolder} or its database.");
+
+Roster ReadRoster(string file)
+{
+    var roster = JsonSerializer.Deserialize<Roster>(File.ReadAllText(file), RosterJson.Options);
+    if (roster?.Entries is not { Count: > 0 }) throw new InvalidOperationException($"{file} isn't a roster (it has no entries).");
+    // As in the rosters folder: the file name is the id.
+    if (roster.Id.Length == 0) roster.Id = Path.GetFileNameWithoutExtension(file).ToLowerInvariant();
+    if (string.IsNullOrWhiteSpace(roster.Name)) roster.Name = roster.Id;
+    return roster;
+}
 
 GetOptions GetOpts() => new()
 {
@@ -90,7 +100,7 @@ int Help()
                     [--series f1,nascar,endurance,nascar-classic,imsa,wec,imsa-classic,indycar,cart,dtm,supercars]
                                                     (default: all)
                     [--nascar-series 1,2,3] [--refresh] [--wiki-ai] [--server <AssettoServer folder> | --rosters <folder>]
-                    [--no-ai]                       skip the AI step (real F1 chassis names, OpenAI + DeepSeek)
+                    [--no-ai]                       skip the AI step (real F1 chassis names and start times)
           scan                                 Match installed cars to real cars; rosters from your liveries
           champ [file or folder]               Import Content Manager championships (.champ): exact car,
                                                livery and track per driver/season (default: Documents\Assetto Corsa\champs)
@@ -156,14 +166,25 @@ async Task<int> BuildDb()
     {
         From = cli.GetInt("from") ?? 1950,
         To = cli.GetInt("to") ?? DateTime.UtcNow.Year,
-        Series = cli.Get("series")?.Split(',', StringSplitOptions.TrimEntries) ?? DbBuildOptions.AllSeries,
-        NascarSeries = (cli.Get("nascar-series") ?? "1").Split(',').Select(int.Parse).ToArray(),
+        Series = SeriesOption(),
+        NascarSeries = (cli.Get("nascar-series") ?? "1").Split(',')
+            .Select(s => int.TryParse(s, out var n) && n is >= 1 and <= 3 ? n : throw new InvalidOperationException("--nascar-series takes 1, 2 and 3, e.g. 1,2.")).ToArray(),
         Refresh = cli.Has("refresh"),
         Ai = cli.Has("no-ai") ? null : HistoricRosterPlugin.Ai.AiSettings.LoadFromProgram(),
         // --wiki-ai: race articles the regex can't read are parsed by the AI (one request each, so it's opt-in).
         WikiAi = cli.Has("wiki-ai") ? AiAsker() : null,
     }, Log);
     return 0;
+}
+
+string[] SeriesOption()
+{
+    if (cli.Get("series") is not { } list) return DbBuildOptions.AllSeries;
+    var series = list.ToLowerInvariant().Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+    var unknown = series.Except(DbBuildOptions.AllSeries).ToList();
+    if (series.Length == 0 || unknown.Count > 0)
+        throw new InvalidOperationException($"--series: {(unknown.Count > 0 ? $"unknown {string.Join(", ", unknown)}; " : "")}choose from {string.Join(", ", DbBuildOptions.AllSeries)}.");
+    return series;
 }
 
 int Scan()
@@ -250,7 +271,7 @@ int Race()
         setup.SetPlayer(setup.Grid.FirstOrDefault(s => !s.IsSafetyCar && s.GridPosition == gridPos)
                         ?? throw new InvalidOperationException($"No car starts from P{gridPos} (the grid has {setup.Grid.Count} installed cars)."));
     if (cli.Get("name") is { } myName) setup.PlayerName = myName;
-    if (cli.GetInt("laps") is { } laps) setup.Laps = laps;
+    if (cli.GetInt("laps") is { } laps) setup.Laps = Math.Max(1, laps);
     if (cli.GetInt("ai-level") is { } ai) setup.AiLevel = ai;
     if (cli.GetInt("distance") is { } pct) setup.Laps = RaceSetup.LapsFor(roster, pct);
     setup.ApplySkill();
@@ -291,10 +312,10 @@ int Race()
     if (SimCastContext.Update(!cli.Has("no-simcast"), setup, cond,
             typeof(Program).Assembly.GetName().Version?.ToString(3), Console.WriteLine) is { } ctx)
         Console.WriteLine($"SimCast race context written to {ctx}.");
-    Console.WriteLine($"Wrote {path}:{roster.Name} at {setup.Track.Folder}{(setup.Track.Layout != null ? "/" + setup.Track.Layout : "")}, " +
+    Console.WriteLine($"Wrote {path}: {roster.Name} at {setup.Track.Folder}{(setup.Track.Layout != null ? "/" + setup.Track.Layout : "")}, " +
                       $"{setup.Grid.Count} cars, {setup.Laps} laps, start {setup.TimeOfDay:hh\\:mm} local{(setup.RaceDate != null ? $" on {setup.RaceDate:d MMM yyyy}" : "")}.");
-        Console.WriteLine($"{(string.IsNullOrWhiteSpace(setup.PlayerName) ? "You" : setup.PlayerName)} replace{(string.IsNullOrWhiteSpace(setup.PlayerName) ? "" : "s")} " +
-                          $"{setup.Player.Driver} in the {setup.Player.Car.Entry.Car} ({setup.Player.Car.Model}) from P{setup.Player.GridPosition}.");
+    Console.WriteLine($"{(string.IsNullOrWhiteSpace(setup.PlayerName) ? "You" : setup.PlayerName)} replace{(string.IsNullOrWhiteSpace(setup.PlayerName) ? "" : "s")} " +
+                      $"{setup.Player.Driver} in the {setup.Player.Car.Entry.Car} ({setup.Player.Car.Model}) from P{setup.Player.GridPosition}.");
     foreach (var s in setup.Grid.Where(s => s.IsStandIn))
         Console.WriteLine($"  stand-in: {s.Car.Model} for {s.Driver}'s {s.RealCar!.Entry.Car} (get it: {s.RealCar.DownloadUrl})");
     if (setup.LeftOut.Count > 0) Console.WriteLine($"{setup.LeftOut.Count} real car(s) left out (RosterTool install {roster.Id}).");
@@ -342,6 +363,10 @@ int InstallApp()
     var root = cli.Get("ac") ?? Ws().AcRoot;
     var source = Path.Combine(toolDir, "CspApp", "HistoricRoster");
     var target = Path.Combine(root, "apps", "lua", "HistoricRoster");
+    var toolTarget = Path.Combine(target, "tool");
+    // The copy inside the app has no app files of its own to install, and can't overwrite itself while it runs.
+    if (!Directory.Exists(source) || Path.GetFullPath(toolDir).TrimEnd('/', '\\').Equals(Path.GetFullPath(toolTarget), StringComparison.OrdinalIgnoreCase))
+        throw new InvalidOperationException("Run install-app from the RosterTool folder you downloaded, not from the copy inside Assetto Corsa.");
     Directory.CreateDirectory(target);
     foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
     {
@@ -350,7 +375,6 @@ int InstallApp()
         File.Copy(file, dest, overwrite: true);
     }
     // A copy of this tool, for the app's "Download and install all missing" button.
-    var toolTarget = Path.Combine(target, "tool");
     foreach (var file in Directory.EnumerateFiles(toolDir, "*", SearchOption.AllDirectories))
     {
         var rel = Path.GetRelativePath(toolDir, file);
@@ -391,10 +415,9 @@ async Task<int> WikiSeason()
         if (day.Count == 0) Console.WriteLine($"  -  {title}: not a race of this championship / no results");
         foreach (var r in day)
         {
-        Console.WriteLine(r == null ? ""
-            : $"  OK {r.Name}  [{r.Category}, {r.Series}]  {r.Date}  track \"{r.Track?.Name}\" ({r.Track?.Locality})  {r.Entries.Count} cars, " +
-              $"{r.Entries.Count(e => e.GridPosition != null)} grid, classes {string.Join(",", r.Entries.Select(e => e.Class).Distinct())}");
-        foreach (var e in r.Entries.OrderBy(e => e.Position ?? 999).Take(2)) Console.WriteLine($"       P{e.Position} G{e.GridPosition} [{e.Class}] #{e.Number} {e.Driver} | {e.Team} | {e.Car} | {e.Laps}");
+            Console.WriteLine($"  OK {r.Name}  [{r.Category}, {r.Series}]  {r.Date}  track \"{r.Track?.Name}\" ({r.Track?.Locality})  {r.Entries.Count} cars, " +
+                              $"{r.Entries.Count(e => e.GridPosition != null)} grid, classes {string.Join(",", r.Entries.Select(e => e.Class).Distinct())}");
+            foreach (var e in r.Entries.OrderBy(e => e.Position ?? 999).Take(2)) Console.WriteLine($"       P{e.Position} G{e.GridPosition} [{e.Class}] #{e.Number} {e.Driver} | {e.Team} | {e.Car} | {e.Laps}");
         }
         await Task.Delay(300);
     }
@@ -430,6 +453,13 @@ class SyncLog : IProgress<string>
 
 record Cli(string? Command, List<string> Positional, Dictionary<string, string?> Options)
 {
+    /// <summary>Options without a value, so the word after one isn't taken for it ("race --cm f1-2009-08-...").
+    private static readonly HashSet<string> Flags = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "refresh", "no-ai", "wiki-ai", "all", "no-browser", "overwrite", "safety-car", "weekend", "launch", "cm", "no-standins", "flat-ai",
+        "no-real-conditions", "no-simcast", "mpc", "ai", "apply", "times-only",
+    };
+
     public static Cli Parse(string[] args)
     {
         var positional = new List<string>();
@@ -439,7 +469,7 @@ record Cli(string? Command, List<string> Positional, Dictionary<string, string?>
             if (args[i].StartsWith("--"))
             {
                 var key = args[i][2..];
-                var value = i + 1 < args.Length && !args[i + 1].StartsWith("--") ? args[++i] : null;
+                var value = !Flags.Contains(key) && i + 1 < args.Length && !args[i + 1].StartsWith("--") ? args[++i] : null;
                 options[key] = value;
             }
             else positional.Add(args[i]);

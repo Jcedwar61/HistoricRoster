@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using AssettoServer.Server.Configuration;
 using Serilog;
 
@@ -26,12 +27,14 @@ public record InstallOptions
 /// (Content Manager download links). The AC server reads all of these at startup, so the roster takes effect on the
 /// next restart.
 /// </summary>
-public class RosterInstaller
+public partial class RosterInstaller
 {
     private readonly HistoricRosterConfiguration _configuration;
     private readonly RosterStore _store;
     private readonly ContentResolver _resolver;
     private readonly bool _weatherFx;
+    /// <summary>One change to the server's files at a time: two seat bookings at once would lose one.</summary>
+    private readonly object _files = new();
 
     public string EntryListPath { get; }
     public string ServerCfgPath { get; }
@@ -67,6 +70,11 @@ public class RosterInstaller
     }
 
     public InstallResult Install(Roster roster, InstallOptions options)
+    {
+        lock (_files) return InstallLocked(roster, options);
+    }
+
+    private InstallResult InstallLocked(Roster roster, InstallOptions options)
     {
         var warnings = new List<string>();
         var backups = new List<string>();
@@ -165,7 +173,9 @@ public class RosterInstaller
             warnings.Insert(0, $"{standIns} car(s) are stand-ins of the same class; the real cars are listed by /roster_content.");
 
         // entry_list.ini
-        Backup(EntryListPath, backups);
+        var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
+        if (_configuration.BackupFiles && File.Exists(EntryListPath)) _store.BackupActive(stamp);
+        Backup(EntryListPath, stamp, backups);
         WriteAtomic(EntryListPath, ini.ToString());
 
         // server_cfg.ini: CARS (allowed models) and MAX_CLIENTS must match the new entry list; the rest is optional.
@@ -178,7 +188,7 @@ public class RosterInstaller
         }
         else
         {
-            Backup(ServerCfgPath, backups);
+            Backup(ServerCfgPath, stamp, backups);
             var cfg = File.ReadAllText(ServerCfgPath);
             cfg = SetIniValue(cfg, "SERVER", "CARS", string.Join(';', slots.Select(s => s.Model).Distinct(StringComparer.OrdinalIgnoreCase)));
             cfg = SetIniValue(cfg, "SERVER", "MAX_CLIENTS", slots.Count.ToString(CultureInfo.InvariantCulture));
@@ -190,7 +200,9 @@ public class RosterInstaller
                         : $"No AC track known for '{roster.Track.Name}'; server track left unchanged. Add it to the catalog.");
                 else
                 {
-                    cfg = SetIniValue(cfg, "SERVER", "TRACK", track.Folder);
+                    // "csp/<version>/../<flags>/../" in front of the track holds the server's CSP version and flags: kept.
+                    var prefix = CspPrefix().Match(GetIniValue(cfg, "SERVER", "TRACK") ?? "").Value;
+                    cfg = SetIniValue(cfg, "SERVER", "TRACK", prefix + track.Folder);
                     cfg = SetIniValue(cfg, "SERVER", "CONFIG_TRACK", track.Layout ?? "");
                 }
             }
@@ -228,7 +240,7 @@ public class RosterInstaller
         // cm_content/content.json
         if (_configuration.WriteContentManagerLinks)
         {
-            Backup(ContentJsonPath, backups);
+            Backup(ContentJsonPath, stamp, backups);
             WriteAtomic(ContentJsonPath, BuildContentJson(written, track));
         }
 
@@ -303,9 +315,17 @@ public class RosterInstaller
     /// </summary>
     public void ApplyBookings(ActiveRoster active)
     {
+        lock (_files) ApplyBookingsLocked(active);
+    }
+
+    private void ApplyBookingsLocked(ActiveRoster active)
+    {
         if (!File.Exists(EntryListPath)) throw new InvalidOperationException($"entry_list.ini not found at {EntryListPath}.");
         var bookings = _store.GetSeats().Where(b => b.RosterId == active.RosterId).ToList();
         var ini = File.ReadAllText(EntryListPath);
+        // Another entry list was put there by hand: writing this race's drivers into it would spoil it.
+        if (active.Slots.Any(s => !string.Equals(GetIniValue(ini, $"CAR_{s.Slot}", "MODEL"), Clean(s.Model), StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidOperationException($"entry_list.ini isn't the one written for {active.RosterName} any more. Load the race again with /roster_load {active.RosterId}.");
         foreach (var slot in active.Slots)
         {
             var booked = bookings.FirstOrDefault(b => b.IsFor(slot.Driver, slot.Number));
@@ -315,8 +335,13 @@ public class RosterInstaller
         WriteAtomic(EntryListPath, ini);
     }
 
-    /// <summary>Restores the newest backups of entry_list.ini, server_cfg.ini and content.json.</summary>
+    /// <summary>Restores the newest backups of entry_list.ini, server_cfg.ini and content.json, and which race they were for.</summary>
     public IReadOnlyList<string> RestoreLatestBackups()
+    {
+        lock (_files) return RestoreLocked();
+    }
+
+    private IReadOnlyList<string> RestoreLocked()
     {
         var restored = new List<string>();
         foreach (var path in new[] { EntryListPath, ServerCfgPath, ContentJsonPath })
@@ -330,6 +355,8 @@ public class RosterInstaller
             if (latest == null) continue;
             File.Copy(latest, path, overwrite: true);
             restored.Add(latest);
+            // "entry_list.ini.<stamp>.bak": the race that was active before the undone one has the same stamp.
+            if (path == EntryListPath) _store.RestoreActive(Path.GetFileName(latest)[(Path.GetFileName(path).Length + 1)..^".bak".Length]);
             Log.Information("HistoricRoster: restored {Backup} to {Path}", latest, path);
         }
         return restored;
@@ -351,6 +378,22 @@ public class RosterInstaller
         var root = new JsonObject { ["cars"] = cars };
         if (track?.Folder != null) root["track"] = new JsonObject { ["url"] = track.DownloadUrl };
         return root.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
+    }
+
+    [GeneratedRegex(@"^csp/\d+/\.\.(?:/\w+/\.\.)?/")]
+    private static partial Regex CspPrefix();
+
+    /// <summary>The value of KEY inside [SECTION], or null.</summary>
+    public static string? GetIniValue(string ini, string section, string key)
+    {
+        var inSection = false;
+        foreach (var line in ini.Replace("\r\n", "\n").Split('\n'))
+        {
+            if (IsHeader(line, out var name)) { inSection = string.Equals(name, section, StringComparison.OrdinalIgnoreCase); continue; }
+            var eq = inSection ? line.IndexOf('=') : -1;
+            if (eq > 0 && string.Equals(line[..eq].Trim(), key, StringComparison.OrdinalIgnoreCase)) return line[(eq + 1)..].Trim();
+        }
+        return null;
     }
 
     /// <summary>Sets KEY=value inside [SECTION], adding the key (or the section) if missing. Keeps everything else.</summary>
@@ -428,10 +471,10 @@ public class RosterInstaller
         return name.Length > 0;
     }
 
-    private void Backup(string path, List<string> backups)
+    private void Backup(string path, string stamp, List<string> backups)
     {
         if (!_configuration.BackupFiles || !File.Exists(path)) return;
-        var backup = $"{path}.{DateTime.Now:yyyyMMdd-HHmmss}.bak";
+        var backup = $"{path}.{stamp}.bak";
         File.Copy(path, backup, overwrite: true);
         backups.Add(backup);
     }

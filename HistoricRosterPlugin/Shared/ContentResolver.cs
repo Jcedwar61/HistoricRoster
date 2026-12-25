@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace HistoricRosterPlugin;
 
@@ -72,8 +73,6 @@ public record RosterContent(Roster Roster, ResolvedTrack? Track, IReadOnlyList<R
         return list;
     }
 
-    /// <summary>Entries that can be driven: their real car is installed.</summary>
-    public IEnumerable<ResolvedCar> Ready => Cars.Where(c => c.Installed);
 }
 
 /// <summary>
@@ -89,8 +88,6 @@ public class ContentResolver
     {
         _options = options;
     }
-
-    public string ContentFolder => _options.ContentFolder;
 
     /// <summary>Installed cars/tracks index (used to pick the right livery of the real car).</summary>
     public ContentLibrary? Library => Directory.Exists(Path.Combine(_options.ContentFolder, "cars"))
@@ -122,6 +119,7 @@ public class ContentResolver
             {
                 var catalog = JsonSerializer.Deserialize<ContentCatalog>(File.ReadAllText(path), RosterJson.Options);
                 if (catalog == null) continue;
+                if (Path.GetFileName(path).Equals(ChoicesFileName, StringComparison.OrdinalIgnoreCase)) MakeExact(catalog);
                 merged.Cars.AddRange(catalog.Cars);
                 merged.Tracks.AddRange(catalog.Tracks);
                 merged.Balance.AddRange(catalog.Balance);
@@ -134,28 +132,56 @@ public class ContentResolver
         return merged;
     }
 
+    /// <summary>Your own picks (Core's TrackChoices and CarChoices write this file).</summary>
+    public const string ChoicesFileName = "content_catalog.0-my-choices.json";
+
+    /// <summary>
+    /// Your picks beat every other rule, so they must not spread to other cars and circuits: the car you picked for the
+    /// "Lotus 49" isn't for the "Lotus 49B", nor the track for Daytona's oval for the road course.
+    /// </summary>
+    private static void MakeExact(ContentCatalog picks)
+    {
+        foreach (var car in picks.Cars) car.Exact = true;
+        foreach (var track in picks.Tracks) track.Exclude ??= OtherVersions(track.Match);
+    }
+
+    /// <summary>What a rule for these circuits must not catch: the road course of an oval, or another place with its name in it.</summary>
+    public static List<string> OtherVersions(IReadOnlyCollection<string> match)
+        => new[] { "road course", "roval", "homestead" }.Where(w => !match.Any(m => TextFold.Contains(m, w))).ToList();
+
     /// <summary>Resolves a roster. Pass a catalog loaded once with <see cref="LoadCatalog"/> when resolving many rosters.</summary>
     public RosterContent Resolve(Roster roster, ContentCatalog? preloadedCatalog = null)
     {
         var catalog = preloadedCatalog ?? LoadCatalog();
         var library = Library;
         var track = roster.Track == null ? null : ResolveTrack(roster.Track, roster.Year, roster.Category, catalog);
-        var cars = roster.Entries.Select(e => ResolveCar(e, roster, catalog, library)).ToList();
+        // The rules of this season and circuit once, not for each entry.
+        var rules = catalog.Cars.Where(r => r.MatchesYear(roster.Year) && r.MatchesTrack(roster.Track)).ToList();
+        var installed = new Dictionary<string, bool>(StringComparer.Ordinal);
+        var cars = roster.Entries.Select(e => ResolveCar(e, roster, rules, library, installed)).ToList();
         return new RosterContent(roster, track, cars);
     }
 
-    private ResolvedCar ResolveCar(RosterEntry entry, Roster roster, ContentCatalog catalog, ContentLibrary? library)
+    private ResolvedCar ResolveCar(RosterEntry entry, Roster roster, List<CarRule> seasonRules, ContentLibrary? library, Dictionary<string, bool> known)
     {
-        var rules = catalog.Cars.Where(r => r.Matches(roster.Category, roster.Year, entry) && r.MatchesTrack(roster.Track)).ToList();
+        bool Installed(string folder)
+        {
+            if (!known.TryGetValue(folder, out var there))
+                known[folder] = there = Directory.Exists(Path.Combine(_options.ContentFolder, "cars", folder));
+            return there;
+        }
+
+        HashSet<string>? words = null;
+        var rules = seasonRules.Where(r => r.Matches(roster.Category, roster.Year, entry, ref words)).ToList();
         // The entry's own model wins; otherwise the first catalog rule naming an INSTALLED AC folder of this real car,
         // else the first rule naming any folder (reported as missing).
         var modelRule = Clean(entry.Model) == null
-            ? rules.FirstOrDefault(r => Clean(r.Model) is { } m && Directory.Exists(Path.Combine(_options.ContentFolder, "cars", m)))
+            ? rules.FirstOrDefault(r => Clean(r.Model) is { } m && Installed(m))
               ?? rules.FirstOrDefault(r => Clean(r.Model) != null)
             : null;
         var model = Clean(entry.Model) ?? Clean(modelRule?.Model);
         var match = Clean(entry.Model) != null ? "entry" : model != null ? "catalog" : "none";
-        var installed = model != null && Directory.Exists(Path.Combine(_options.ContentFolder, "cars", model));
+        var installed = model != null && Installed(model);
 
         // Livery of the real car: roster/catalog skin, else the installed skin with this car's number/driver/team.
         var skin = Clean(entry.Skin) ?? Clean(modelRule?.Skin)
@@ -179,10 +205,10 @@ public class ContentResolver
         return new ResolvedCar(entry, model, skin, installed, kunos, url, label, match) { Sources = Sources(url, kunos, search) };
     }
 
-    /// <summary>The main link, then the overtake.gg search (when the main link is a page) and the other search sites.</summary>
     /// <summary>Search links on every download site for a free-text query (e.g. a livery pack).</summary>
     public IReadOnlyList<DownloadSource> SearchSources(string query) => Sources(SearchUrl(query), false, query);
 
+    /// <summary>The main link, then the overtake.gg search (when the main link is a page) and the other search sites.</summary>
     private IReadOnlyList<DownloadSource> Sources(string mainUrl, bool kunos, string query)
     {
         var list = new List<DownloadSource> { new(SourceName(mainUrl, kunos), mainUrl) };
@@ -206,6 +232,9 @@ public class ContentResolver
         return host;
     }
 
+    /// <summary>What AssettoServer puts in front of the track ("csp/2144/../monza"): races captured by older versions have it.</summary>
+    private static readonly Regex CspPrefix = new(@"^csp/\d+/\.\.(?:/\w+/\.\.)?/", RegexOptions.CultureInvariant);
+
     private ResolvedTrack ResolveTrack(RosterTrack track, int? year, string? category, ContentCatalog catalog)
     {
         var rules = catalog.Tracks.Where(r => r.Matches(track, year, category)).ToList();
@@ -217,7 +246,7 @@ public class ContentResolver
             : null;
         // A link-only rule (no folder) still provides the download page for the real circuit.
         var rule = folderRule ?? rules.FirstOrDefault();
-        var folder = Clean(track.Folder) ?? Clean(folderRule?.Folder);
+        var folder = Clean(CspPrefix.Replace(track.Folder ?? "", "")) ?? Clean(folderRule?.Folder);
         // Only take the rule's layout when the folder also came from the rule.
         var layout = Clean(track.Folder) != null ? Clean(track.Layout) : Clean(track.Layout) ?? Clean(folderRule?.Layout);
         var kunos = folderRule?.Kunos == true || (folder?.StartsWith("ks_", StringComparison.OrdinalIgnoreCase) ?? false);
@@ -247,10 +276,8 @@ public class ContentResolver
         if (!File.Exists(ui)) return null;
         try
         {
-            // AC ui files often contain raw tabs/newlines inside strings, which strict JSON rejects.
-            var text = File.ReadAllText(ui).Replace('\t', ' ').Replace("\r", " ").Replace("\n", " ");
-            using var doc = JsonDocument.Parse(text, RosterJson.Lenient);
-            if (!doc.RootElement.TryGetProperty("pitboxes", out var p)) return null;
+            var root = AcUiFile.Read(ui);
+            if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("pitboxes", out var p)) return null;
             if (p.ValueKind == JsonValueKind.Number && p.TryGetInt32(out var n)) return n;
             if (p.ValueKind == JsonValueKind.String && int.TryParse(p.GetString(), out var s)) return s;
         }

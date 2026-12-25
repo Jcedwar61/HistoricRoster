@@ -22,7 +22,9 @@ public class Roster
     /// <summary>Where the data came from (URL, book, "captured on server"). Shown with /roster_info.</summary>
     public string? Source { get; set; }
     public string? Notes { get; set; }
-    public List<RosterEntry> Entries { get; set; } = new();
+    /// <summary>Never null, also when a hand-written file says "entries": null.</summary>
+    public List<RosterEntry> Entries { get => _entries; set => _entries = value ?? new(); }
+    private List<RosterEntry> _entries = new();
 }
 
 public class RosterTrack

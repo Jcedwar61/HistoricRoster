@@ -7,9 +7,12 @@
         <Nullable>enable</Nullable>
         <RootNamespace>HistoricRosterPlugin</RootNamespace>
         <AssemblyName>HistoricRosterCore</AssemblyName>
+        <!-- Module initializers set the cache folder and the Regex cache for all programs that use this code. -->
+        <NoWarn>$(NoWarn);CA2255</NoWarn>
     </PropertyGroup>
 
     <ItemGroup>
+        <InternalsVisibleTo Include="HistoricRosterTests" />
         <!-- Encrypts the OpenAI / DeepSeek API keys for your Windows user (DPAPI) in the program's settings.json. -->
         <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
         <Compile Include="..\HistoricRosterPlugin\Shared\*.cs" Link="Shared\%(Filename)%(Extension)" />

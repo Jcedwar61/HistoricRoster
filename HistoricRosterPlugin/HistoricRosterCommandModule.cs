@@ -1,6 +1,7 @@
 using AssettoServer.Commands;
 using AssettoServer.Commands.Attributes;
 using Qmmands;
+using HistoricRosterPlugin.Ai;
 using Serilog;
 
 namespace HistoricRosterPlugin;
@@ -19,7 +20,7 @@ namespace HistoricRosterPlugin;
 ///   /roster_nascar &lt;year&gt; &lt;series&gt; [n]  (admin) list a season (1=Cup 2=Xfinity 3=Truck), or import race n
 ///   /roster_load &lt;id&gt; [options]     (admin) write cars + track + race length + real conditions; restart to apply
 ///   /roster_restore                  (admin) put back the config files from before the last load
-///   /roster_ask &lt;question&gt;          (admin) ask Claude about the loaded roster (needs AnthropicApiKey or ANTHROPIC_API_KEY)
+///   /roster_ask &lt;question&gt;          (admin) ask the AI about the loaded roster (needs a free Gemini key, or an Anthropic key)
 /// </summary>
 public class HistoricRosterCommandModule : ACModuleBase
 {
@@ -160,16 +161,19 @@ public class HistoricRosterCommandModule : ACModuleBase
             return;
         }
 
-        _store.UpdateSeats(all =>
+        // Checked again while the list is held: two players can ask for the same seat at once.
+        var booked = _store.UpdateSeats(all =>
         {
+            if (all.Any(b => b.RosterId == active.RosterId && b.IsFor(slot.Driver, slot.Number) && b.Guid != guid)) return false;
             all.RemoveAll(b => b.RosterId == active.RosterId && b.Guid == guid);
             all.Add(new SeatBooking
             {
                 RosterId = active.RosterId, Driver = slot.Driver, Number = slot.Number, Guid = guid,
                 PlayerName = Client.Name ?? "?", BookedAtUtc = DateTime.UtcNow,
             });
-            return 0;
+            return true;
         });
+        if (!booked) { Say($"{slot.Driver}'s seat was just booked by someone else."); return; }
         try
         {
             _installer.ApplyBookings(active);
@@ -194,7 +198,16 @@ public class HistoricRosterCommandModule : ACModuleBase
         var guid = Client.Guid.ToString();
         var removed = _store.UpdateSeats(all => all.RemoveAll(b => b.RosterId == active.RosterId && b.Guid == guid));
         if (removed == 0) { Say("You have no seat booked."); return; }
-        _installer.ApplyBookings(active);
+        try
+        {
+            _installer.ApplyBookings(active);
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "HistoricRoster: freeing a seat booking failed");
+            Say($"Seat freed, but entry_list.ini could not be updated: {ex.Message}");
+            return;
+        }
         Say("Seat freed (from the next restart).");
     }
 
@@ -214,13 +227,20 @@ public class HistoricRosterCommandModule : ACModuleBase
     }
 
     /// <summary>
-    /// /roster_ask &lt;question&gt;: asks Claude (AnthropicApiKey / ANTHROPIC_API_KEY). The loaded roster, if any, is given as context.
+    /// /roster_ask &lt;question&gt;: asks Gemini (free key), else Claude (paid key). The loaded roster, if any, is given as context.
     /// </summary>
     [Command("roster_ask"), RequireAdmin]
     public async Task AskAsync([Remainder] string question)
     {
-        var key = AnthropicClient.ResolveApiKey(_configuration.AnthropicApiKey);
-        if (key == null) { Say("Anthropic is not set up: add AnthropicApiKey to the plugin config or set ANTHROPIC_API_KEY."); return; }
+        static string Key(string configured, string variable)
+            => string.IsNullOrWhiteSpace(configured) ? Environment.GetEnvironmentVariable(variable) ?? "" : configured;
+        // Free services first; the other free ones only from their environment variable.
+        var client = new AiClient(AiService.All.Where(s => s.Free)
+            .Select(s => s.Provider == AiProvider.Gemini
+                ? new AiEndpoint(s.Provider, Key(_configuration.GeminiApiKey, s.KeyVariable), _configuration.GeminiModel)
+                : new AiEndpoint(s.Provider, Key("", s.KeyVariable), s.DefaultModel))
+            .Append(new AiEndpoint(AiProvider.Anthropic, Key(_configuration.AnthropicApiKey, "ANTHROPIC_API_KEY"), _configuration.AnthropicModel)));
+        if (!client.Configured) { Say("No AI is set up: add GeminiApiKey (free, aistudio.google.com) or AnthropicApiKey to the plugin config."); return; }
         if (string.IsNullOrWhiteSpace(question)) { Say("Usage: /roster_ask <question>"); return; }
 
         var system = "You are the assistant for an Assetto Corsa server that replays real motorsport races with historic rosters. " +
@@ -235,14 +255,13 @@ public class HistoricRosterCommandModule : ACModuleBase
 
         try
         {
-            using var client = new AnthropicClient(key, _configuration.AnthropicModel);
-            var reply = await client.AskAsync(question, system, maxTokens: 400);
+            var reply = await client.CompleteAsync(new[] { AiMessage.System(system), AiMessage.User(question) });
             foreach (var line in reply.Split('\n').Where(l => l.Trim().Length > 0).Take(MaxLines)) Say(line.Trim());
         }
         catch (Exception ex)
         {
             Log.Warning(ex, "HistoricRoster: roster_ask failed");
-            Say($"Anthropic request failed: {ex.Message}");
+            Say($"The AI request failed: {ex.Message}");
         }
     }
 
@@ -439,7 +458,7 @@ public class HistoricRosterCommandModule : ACModuleBase
     {
         if (Client != null)
         {
-            Reply(message);
+            foreach (var part in ChatParts(message)) Reply(part);
             return;
         }
 
@@ -457,6 +476,20 @@ public class HistoricRosterCommandModule : ACModuleBase
         }
         _rconChars += ascii.Length + 1;
         Reply(ascii);
+    }
+
+    /// <summary>A chat message holds at most 255 characters; longer ones are split at a space.</summary>
+    private static IEnumerable<string> ChatParts(string message)
+    {
+        const int max = 250;
+        while (message.Length > max)
+        {
+            var cut = message.LastIndexOf(' ', max);
+            if (cut < max / 2) cut = max;
+            yield return message[..cut];
+            message = message[cut..].TrimStart();
+        }
+        yield return message;
     }
 
     private bool CheckYear(int year)

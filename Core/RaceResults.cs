@@ -20,8 +20,24 @@ public static class AppData
 
     public static void Save<T>(string path, T value)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.WriteAllText(path, JsonSerializer.Serialize(value, RosterJson.Options));
+        WriteText(path, JsonSerializer.Serialize(value, RosterJson.Options));
+    }
+
+    /// <summary>Writes the file next to the old one and moves it over, so a crash halfway never leaves half a file.</summary>
+    public static void WriteText(string path, string text)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+        var tmp = $"{path}.{Environment.ProcessId}.tmp";
+        try
+        {
+            File.WriteAllText(tmp, text);
+            File.Move(tmp, path, overwrite: true);
+        }
+        catch
+        {
+            try { File.Delete(tmp); } catch { /* leftover only */ }
+            throw;
+        }
     }
 }
 
@@ -77,13 +93,6 @@ public record RaceComparison(LastRace Race, DateTime ResultUtc, IReadOnlyList<Re
     public ResultRow? Player => Rows.FirstOrDefault(r => r.IsPlayer);
 
     public bool IsMultiClass => Rows.Any(r => r.Class != null);
-
-    /// <summary>Class winners of your race, fastest class first: (class, winner, real class winner).</summary>
-    public List<(string Class, ResultRow? Winner, ResultRow? RealWinner)> ClassWinners
-        => Rows.Where(r => r.Class != null).GroupBy(r => r.Class!.ToUpperInvariant().Replace(" ", ""))
-            .OrderBy(g => g.Min(r => r.YourRacePosition ?? int.MaxValue))
-            .Select(g => (g.First().Class!, g.FirstOrDefault(r => r.YourClassPosition == 1), g.FirstOrDefault(r => r.RealClassPosition == 1)))
-            .ToList();
 
     /// <summary>Finishing order of your race (driver names; the player under their seat's name).</summary>
     public List<string> Order => Rows.Where(r => r.YourRacePosition != null).OrderBy(r => r.YourRacePosition).Select(r => r.Driver).ToList();

@@ -83,7 +83,10 @@ public static class RealConditions
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(CachePath))!);
-            File.WriteAllText(CachePath, JsonSerializer.Serialize(_cache, RosterJson.Options));
+            // Written next to it and moved over: a crash halfway can't leave a broken cache.
+            var tmp = CachePath + ".tmp";
+            File.WriteAllText(tmp, JsonSerializer.Serialize(_cache, RosterJson.Options));
+            File.Move(tmp, CachePath, overwrite: true);
         }
         catch (Exception ex) { RosterLog.Info($"could not save conditions cache {CachePath}: {ex.Message}"); }
     }
@@ -166,6 +169,8 @@ public static class RealConditions
         var rain = Series("precipitation");
         var cloud = Series("cloud_cover");
         if (temp.Length < 24) return null;
+        // The archive lists the last days before it has their values: not cached, so it's asked again later.
+        if (temp.All(double.IsNaN)) throw new InvalidOperationException("the weather archive has no values for that day yet.");
 
         // Local start: the exact UTC start shifted to the circuit's time zone; else the event's usual local start;
         // else 14:00.
@@ -216,6 +221,7 @@ public static class RealConditions
         return new Conditions(start, known, Math.Round(double.IsNaN(temp[h]) ? Avg(temp, h, 3) : temp[h], 1), Median(rain, h, 3), Avg(cloud, h, 3),
             date, lat, lon, offset, tz, usual != null);
     }
+
     /// <summary>
     /// The installed weather that fits best (Kunos, Sol or Pure folder names), and a note when rain is needed but
     /// no rain weather is installed.

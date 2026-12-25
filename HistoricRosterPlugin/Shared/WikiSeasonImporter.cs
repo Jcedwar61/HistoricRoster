@@ -81,8 +81,8 @@ public class WikiSeasonImporter
 
     /// <summary>A season or championship article (of any series), not a race.</summary>
     private static bool IsSeasonTitle(string title)
-        => Regex.IsMatch(title, @"\b(season|series|championship|championnat|cup|trophy|lights|formula|calendar|standings|in motorsport|in sports?)\b", RegexOptions.IgnoreCase)
-           && !Regex.IsMatch(title, @"\b(500|400|300|200|1000|grand prix|hours?|round)\b", RegexOptions.IgnoreCase);
+        => Regex.IsMatch(title, @"\b(season|series|championship|championnat|cup|trophy|lights|formula|calendar|standings|in motorsport|in sports?)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
+           && !Regex.IsMatch(title, @"\b(500|400|300|200|1000|grand prix|hours?|round)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     /// <summary>
     /// Titles of the existing articles the season article links to that look like races of that season (and of the next
@@ -93,7 +93,7 @@ public class WikiSeasonImporter
         // The races are linked from the season's tables (calendar, results); links in the text and the navigation
         // boxes are mostly other series and years, and each one would cost a request.
         var tables = string.Concat(Regex.Matches(seasonHtml, "<table[^>]*class=\"[^\"]*wikitable[^\"]*\"[^>]*>.*?</table>",
-            RegexOptions.Singleline | RegexOptions.IgnoreCase).Select(m => m.Value));
+            RegexOptions.Singleline | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant).Select(m => m.Value));
         var fromTables = Links(tables, year, spansTwoYears);
         return fromTables.Count > 0 ? fromTables : Links(seasonHtml, year, spansTwoYears);
     }
@@ -101,7 +101,7 @@ public class WikiSeasonImporter
     private static List<string> Links(string html, int year, bool spansTwoYears)
     {
         var titles = new List<string>();
-        foreach (Match m in Regex.Matches(html, "<a\\s[^>]*href=\"/wiki/([^\"#?]+)\"[^>]*>", RegexOptions.IgnoreCase))
+        foreach (Match m in Regex.Matches(html, "<a\\s[^>]*href=\"/wiki/([^\"#?]+)\"[^>]*>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
         {
             if (m.Value.Contains("class=\"new\"") || m.Value.Contains("redlink")) continue;
             var title = WebUtility.HtmlDecode(Uri.UnescapeDataString(m.Groups[1].Value)).Replace('_', ' ');
@@ -137,7 +137,7 @@ public class WikiSeasonImporter
         if (!Regex.Match(pageTitle, @"^(\d{4})\b").Success || IsSeasonTitle(pageTitle)) return false;
         html = Regex.Replace(html, "<style[^>]*>.*?</style>", "", RegexOptions.Singleline);
         var about = Plain(Infobox(html) ?? Lead(html));
-        return series.SeriesWords.Any(w => Regex.IsMatch(about, $@"\b{Regex.Escape(w)}s?\b", RegexOptions.IgnoreCase));
+        return series.SeriesWords.Any(w => Regex.IsMatch(about, $@"\b{Regex.Escape(w)}s?\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant));
     }
 
     /// <param name="parsedRaces">Entries read by another parser (the AI fallback); null = read the article's tables.</param>
@@ -154,7 +154,7 @@ public class WikiSeasonImporter
         var box = Infobox(html);
         var lead = Lead(html);
         var about = Plain(box ?? lead);
-        if (!series.SeriesWords.Any(w => Regex.IsMatch(about, $@"\b{Regex.Escape(w)}s?\b", RegexOptions.IgnoreCase))) return none;
+        if (!series.SeriesWords.Any(w => Regex.IsMatch(about, $@"\b{Regex.Escape(w)}s?\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))) return none;
 
         var races = parsedRaces ?? WikipediaImporter.ParseRaces(html, null).Where(r => r.Count(e => e.Position != null) >= 3).ToList();
         if (races.Count == 0) return none;
@@ -162,7 +162,7 @@ public class WikiSeasonImporter
         if (track == null && CircuitLink(lead) is { } leadCircuit) track = new RosterTrack { Name = leadCircuit, Key = leadCircuit.ToLowerInvariant() };
         if (track == null) return none;
         // The road course inside the Indianapolis oval (IndyCar's spring Grand Prix).
-        if (Regex.IsMatch(track.Name, "^Indianapolis Motor Speedway$", RegexOptions.IgnoreCase) && !Regex.IsMatch(pageTitle, @"\b500\b|brickyard"))
+        if (Regex.IsMatch(track.Name, "^Indianapolis Motor Speedway$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) && !Regex.IsMatch(pageTitle, @"\b500\b|brickyard"))
             track.Name += " road course";
 
         var defaultCar = series.DefaultCar?.Invoke(year);
@@ -208,10 +208,10 @@ public class WikiSeasonImporter
     /// <summary>The article's info box (up to its own end, nested tables included).</summary>
     private static string? Infobox(string html)
     {
-        var start = Regex.Match(html, "<table[^>]*class=\"[^\"]*infobox[^\"]*\"[^>]*>", RegexOptions.IgnoreCase);
+        var start = Regex.Match(html, "<table[^>]*class=\"[^\"]*infobox[^\"]*\"[^>]*>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         if (!start.Success) return null;
         var depth = 0;
-        for (var t = Regex.Match(html[start.Index..], "<(/?)table\\b[^>]*>", RegexOptions.IgnoreCase); t.Success; t = t.NextMatch())
+        for (var t = Regex.Match(html[start.Index..], "<(/?)table\\b[^>]*>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant); t.Success; t = t.NextMatch())
         {
             depth += t.Groups[1].Value == "/" ? -1 : 1;
             if (depth == 0) return html.Substring(start.Index, t.Index + t.Length);
@@ -229,18 +229,18 @@ public class WikiSeasonImporter
         @"assen|lausitz|oschersleben|brno|zandvoort|misano|imola|monza|spa-francorchamps|silverstone|fuji|shanghai|sakhir|losail|portim|interlagos|" +
         @"sepang|kyalami|surfers paradise|homestead|pukekohe|hidden valley|barbagallo|symmons|wanneroo|oran park|eastern creek|queensland|calder|winton|" +
         @"the bend|pocono|milwaukee|nazareth|gateway|elkhart|sonoma|portland|toronto|vancouver|edmonton|mont-tremblant|brands hatch|donington|catalunya",
-        RegexOptions.IgnoreCase);
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex EventWords = new(@"grand prix|\b\d{4}\b|\bhours?\b|\b(500|400|600|300|250|200|1000)\b|series|championship|season|super ?sprint|\brace\b|\bracing\b|challenge|showcase|festival|classic\b|presented|weekend|\(motorsport\)|\bdtm\b$|association|gmbh|\bteam\b|company|corporation|federation|\bclub\b|list of",
-        RegexOptions.IgnoreCase);
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     /// <summary>The first linked article in the HTML that is a circuit (not the event, a city or a series).</summary>
     private static string? CircuitLink(string html)
     {
-        foreach (Match m in Regex.Matches(html, "<a\\s[^>]*title=\"([^\"]+)\"", RegexOptions.IgnoreCase))
+        foreach (Match m in Regex.Matches(html, "<a\\s[^>]*title=\"([^\"]+)\"", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
         {
             var t = WebUtility.HtmlDecode(m.Groups[1].Value);
             if (t.Contains(':') || EventWords.IsMatch(t) || !CircuitWords.IsMatch(t)) continue;
-            return Regex.Replace(t, @"\s*\((?:racing circuit|race track|circuit|racetrack|track|motorsport)\)", "", RegexOptions.IgnoreCase).Trim();
+            return Regex.Replace(t, @"\s*\((?:racing circuit|race track|circuit|racetrack|track|motorsport)\)", "", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant).Trim();
         }
         return null;
     }
@@ -253,7 +253,7 @@ public class WikiSeasonImporter
     {
         string? Row(string name)
         {
-            var m = Regex.Match(box, $@"<th[^>]*>\s*(?:<[^>]+>\s*)*{name}\s*(?:<[^>]+>\s*)*</th>\s*<td[^>]*>(.*?)</td>", RegexOptions.Singleline | RegexOptions.IgnoreCase);
+            var m = Regex.Match(box, $@"<th[^>]*>\s*(?:<[^>]+>\s*)*{name}\s*(?:<[^>]+>\s*)*</th>\s*<td[^>]*>(.*?)</td>", RegexOptions.Singleline | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
             return m.Success ? m.Groups[1].Value : null;
         }
         var cells = new[] { "Venue", "Circuit", "Location" }.Select(Row).Where(c => c != null).Cast<string>().ToList();
@@ -263,12 +263,12 @@ public class WikiSeasonImporter
         if (string.IsNullOrWhiteSpace(name)) return null;
         // A town for its circuit.
         foreach (var (town, circuit) in Towns)
-            if (Regex.IsMatch(name, town, RegexOptions.IgnoreCase)) { name = circuit; break; }
-        if (Regex.IsMatch(name, @"^(temporary )?street circuit$", RegexOptions.IgnoreCase)) return null;
+            if (Regex.IsMatch(name, town, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)) { name = circuit; break; }
+        if (Regex.IsMatch(name, @"^(temporary )?street circuit$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)) return null;
         var locality = cells.Count > 0 ? Plain(cells[^1]) : null;
         var courseText = Plain(Row("Course") ?? "") + " " + string.Join(" ", cells.Select(Plain));
-        if (Regex.IsMatch(name, @"speedway", RegexOptions.IgnoreCase) && !Regex.IsMatch(name, "road course", RegexOptions.IgnoreCase)
-            && Regex.IsMatch(courseText, @"road course|road circuit", RegexOptions.IgnoreCase))
+        if (Regex.IsMatch(name, @"speedway", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) && !Regex.IsMatch(name, "road course", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
+            && Regex.IsMatch(courseText, @"road course|road circuit", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
             name += " road course";
         return new RosterTrack { Name = name, Key = name.ToLowerInvariant(), Locality = locality is { Length: > 0 } && locality != name ? locality : null };
     }

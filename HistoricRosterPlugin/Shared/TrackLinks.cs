@@ -34,6 +34,9 @@ public static class TrackLinks
         Link(contentFolder, "tracks", IsTrack);
     }
 
+    /// <summary>Links that couldn't be made (a drive without junctions): not tried again until the program restarts.</summary>
+    private static readonly HashSet<string> Failed = new(StringComparer.OrdinalIgnoreCase);
+
     private static IReadOnlyList<string> Link(string contentFolder, string kind, Func<string, bool> isContent)
     {
         var linked = new List<string>();
@@ -54,7 +57,9 @@ public static class TrackLinks
                     var link = Path.Combine(mine, name);
                     if (Directory.Exists(link) || File.Exists(link)) continue; // this install has it (or a link already)
                     if (IsLink(dir) || !isContent(dir)) continue;             // never chain links between installs
+                    lock (Failed) if (Failed.Contains(link)) continue;
                     if (Junction(link, dir)) linked.Add(name);
+                    else lock (Failed) Failed.Add(link);
                 }
             }
         }

@@ -104,11 +104,17 @@ public class HistoricRosterConfiguration : IValidateConfiguration<HistoricRoster
     [YamlMember(Description = "After each race, tell every player how they did against the real driver whose seat they took")]
     public bool CompareWithHistory { get; init; } = true;
 
-    [YamlMember(Description = "Anthropic API key. Empty = use the ANTHROPIC_API_KEY environment variable. Leave both empty to turn the Anthropic integration off.")]
+    [YamlMember(Description = "Google Gemini API key for /roster_ask: free with a key from aistudio.google.com whose project has no billing. Asked before Anthropic. Empty = use the GEMINI_API_KEY environment variable.")]
+    public string GeminiApiKey { get; init; } = "";
+
+    [YamlMember(Description = "Gemini model used for /roster_ask")]
+    public string GeminiModel { get; init; } = Ai.AiService.Of(Ai.AiProvider.Gemini).DefaultModel;
+
+    [YamlMember(Description = "Anthropic API key (paid). Empty = use the ANTHROPIC_API_KEY environment variable. Used when Gemini has no key or fails; leave both empty to never use it.")]
     public string AnthropicApiKey { get; init; } = "";
 
     [YamlMember(Description = "Claude model used for Anthropic API requests")]
-    public string AnthropicModel { get; init; } = AnthropicClient.DefaultModel;
+    public string AnthropicModel { get; init; } = Ai.AiService.Of(Ai.AiProvider.Anthropic).DefaultModel;
 
     [YamlIgnore] public int EffectiveMaxYear => MaxYear > 0 ? MaxYear : DateTime.UtcNow.Year;
 }

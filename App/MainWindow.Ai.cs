@@ -7,7 +7,7 @@ using HistoricRosterPlugin.Ai;
 
 namespace HistoricRosterApp;
 
-/// <summary>The main window's AI features (OpenAI / DeepSeek).</summary>
+/// <summary>The main window's AI features (free Gemini, or a paid service).</summary>
 public partial class MainWindow
 {
     /// <summary>Year range from an AI search (the year box holds one year only).</summary>
@@ -17,7 +17,7 @@ public partial class MainWindow
     private AiAssistant? Ai()
     {
         if (_settings.Ai.Configured) return _settings.Ai.CreateAssistant();
-        if (MessageBox.Show("This needs an OpenAI or DeepSeek API key. Open AI settings to add one?", "Historic Roster",
+        if (MessageBox.Show("This needs an AI service. Google Gemini is free with a Google account; paid ones work too. Open AI settings to set one up?", "Historic Roster",
                 MessageBoxButton.YesNo, MessageBoxImage.Information) == MessageBoxResult.Yes)
             AiSettings_Click(this, new RoutedEventArgs());
         return _settings.Ai.Configured ? _settings.Ai.CreateAssistant() : null;
@@ -29,7 +29,7 @@ public partial class MainWindow
         _settings.Save();
         Log(_settings.Ai.Configured
             ? "AI set up: " + string.Join(", then ", _settings.Ai.CreateClient().Endpoints.Select(x => $"{x.Name} ({x.Model})")) + "."
-            : "AI: no API key set; the AI features are off.");
+            : "AI: no service is set up; the AI features are off.");
     }
 
     // ------------------------------------------------------------------ Ask AI
@@ -127,6 +127,7 @@ public partial class MainWindow
 
     private async void AiSearch_Click(object sender, RoutedEventArgs e)
     {
+        if (!AiSearchButton.IsEnabled) return; // Ctrl+Enter while one is being answered
         var q = SearchBox.Text.Trim();
         if (q.Length == 0)
         {
@@ -168,10 +169,16 @@ public partial class MainWindow
         finally { AiSearchButton.IsEnabled = true; }
     }
 
-    private void AiSearchClear_Click(object sender, RoutedEventArgs e)
+    /// <summary>Forgets the AI search's years and note; the other filters stay.</summary>
+    private void ClearAiSearch()
     {
         _aiYearFrom = _aiYearTo = null;
         AiSearchPanel.Visibility = Visibility.Collapsed;
+    }
+
+    private void AiSearchClear_Click(object sender, RoutedEventArgs e)
+    {
+        ClearAiSearch();
         _updatingUi = true;
         SearchBox.Text = "";
         SeriesBox.SelectedIndex = 0;
@@ -185,7 +192,9 @@ public partial class MainWindow
     /// <summary>Asks the AI whether any installed car or track is one of the missing real ones, then lets you confirm.</summary>
     private async void AiMatch_Click(object sender, RoutedEventArgs e)
     {
-        if (_ws == null || _current == null || _content == null || _cts != null || Ai() is not { } ai) return;
+        if (_ws == null || _current == null || _content == null) return;
+        if (_cts != null) { SayBusy(); return; }
+        if (Ai() is not { } ai) return;
         var ws = _ws;
         var roster = _current.Roster;
         var lib = ws.Library;
@@ -201,7 +210,7 @@ public partial class MainWindow
         var proposals = new List<(string What, string Pick, string Reason, Action Apply)>();
         var unsure = new List<string>();
 
-        await RunAsync("Finding your cars and tracks with AI", async (log, ct) =>
+        var finished = await RunAsync("Finding your cars and tracks with AI", async (log, ct) =>
         {
             if (content.Track is { Installed: false } && roster.Track is { } track && trackCandidates.Count > 0)
             {
@@ -230,21 +239,25 @@ public partial class MainWindow
             log.Report($"AI ({ai.Client.LastUsed}): {proposals.Count} found among your installed content, {unsure.Count} not.");
         });
 
+        if (!finished && proposals.Count == 0) return; // stopped or failed: the log says why
         foreach (var u in unsure) Log("  " + u);
         if (proposals.Count == 0)
         {
-            MessageBox.Show("The AI didn't find any of the missing real cars or track among your installed content.\n\n" +
+            MessageBox.Show(this, "The AI didn't find any of the missing real cars or track among your installed content.\n\n" +
                             string.Join("\n", unsure.Take(12)), "Find mine with AI", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
+        const int shown = 10; // more doesn't fit on the screen
+        foreach (var p in proposals) Log($"  {p.What}: {p.Pick}? {p.Reason}");
         var text = "The AI thinks you already have these. Use them?\n\n" +
-                   string.Join("\n\n", proposals.Select(p => $"• {p.What}  →  {p.Pick}\n   {p.Reason}")) +
+                   string.Join("\n\n", proposals.Take(shown).Select(p => $"• {p.What}  →  {p.Pick}\n   {p.Reason}")) +
+                   (proposals.Count > shown ? $"\n\n… and {proposals.Count - shown} more: see the Activity log." : "") +
                    "\n\nCars are used for this series and season, a track for every race at that circuit. Undo a car by right-clicking it " +
                    "on the grid, a track with Use automatic match.";
-        if (MessageBox.Show(text, "Find mine with AI", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
+        if (MessageBox.Show(this, text, "Find mine with AI", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
         foreach (var p in proposals)
         {
-            p.Apply();
+            if (!ChangeChoice(p.Apply)) break;
             Log($"{p.What}: using {p.Pick} (AI match).");
         }
         await ReloadCatalogAsync();
@@ -252,7 +265,7 @@ public partial class MainWindow
 
     // ------------------------------------------------------------------ find content online
 
-    /// <summary>Asks OpenAI (web search) and DeepSeek for the best mods for each missing car and track, links checked.</summary>
+    /// <summary>Asks the AI services in use (OpenAI searches the web) for the best mods for each missing car and track, links checked.</summary>
     private void AiFindOnline_Click(object sender, RoutedEventArgs e)
     {
         if (_ws == null || _current == null || _content == null || _resolver == null || Ai() == null) return;
@@ -272,7 +285,7 @@ public partial class MainWindow
             MessageBox.Show("Nothing to search for: what's missing is official Kunos content (get it on Steam).", "Historic Roster");
             return;
         }
-        var endpoints = new[] { _settings.Ai.OpenAi, _settings.Ai.DeepSeek, _settings.Ai.Anthropic }.Where(x => x.Usable).ToList();
+        var endpoints = _settings.Ai.CrossCheck();
         var services = string.Join(" and ", endpoints.Select(x => x.Provider == AiProvider.OpenAI ? $"OpenAI ({x.Model}, web search)" : $"{x.Name} ({x.Model})"));
         string Search(string name) => resolver.SearchSources(name)[0].Url;
         new ModOptionsWindow(requests, services,
@@ -284,17 +297,12 @@ public partial class MainWindow
     private async Task GetModAsync(ModRequest r, ModOption o)
     {
         if (_ws == null) return;
-        if (_cts != null)
-        {
-            MessageBox.Show("Another job is running; wait for it or stop it first.", "Historic Roster");
-            return;
-        }
+        if (_cts != null) { SayBusy(); return; }
         var ws = _ws;
         var parts = (r.Folder ?? o.Folder)?.Split('/', 2);
         var item = new WantedItem(r.Kind, parts?[0], parts?.Length > 1 ? parts[1] : null, r.RealName, o.Url);
         Log($"{r.RealName}: getting {o.Name} from {o.Url} (AI suggestion).");
-        await RunAsync($"Getting {r.RealName}", (log, ct) => ContentGetter.GetAsync(new List<WantedItem> { item }, ws.ContentFolder, new GetOptions(), log, ct));
-        await RescanIfChangedAsync();
-        if (_current != null) ShowRace(_current);
+        await RunAsync($"Getting {r.RealName}", (log, ct) => ContentGetter.GetAsync(new List<WantedItem> { item }, ws.ContentFolder, new GetOptions(), log, ct), installs: true);
+        if (!await RescanIfChangedAsync()) await ShowRaceAgainAsync();
     }
 }

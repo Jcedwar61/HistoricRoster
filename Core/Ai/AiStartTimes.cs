@@ -7,7 +7,7 @@ namespace HistoricRosterPlugin.Ai;
 
 /// <summary>
 /// Real local start times for F1 races the results API has none for (it only has them from 2005 on). OpenAI looks
-/// each season up on the web and gives a source for each time; DeepSeek answers from what it knows. A time is used
+/// each season up on the web and gives a source for each time; another service (Gemini, DeepSeek, Claude) answers from what it knows. A time is used
 /// when it comes with a web source, or when both give the same time (within 15 minutes). Times are written as the
 /// race's local start (<see cref="Roster.UsualLocalTime"/>) and kept in _ai_f1_starts.json, so a refresh of the F1
 /// results puts them back without asking again.
@@ -49,17 +49,21 @@ public static class AiStartTimes
             if (cache.Seasons.TryGetValue(season.Key.ToString(), out var known))
                 changed += Apply(season, known);
 
-        var web = settings.OpenAi.Usable ? settings.OpenAi : null;
-        // DeepSeek answers from memory; Anthropic takes its place when DeepSeek isn't set up.
-        var memory = settings.DeepSeek.Usable ? settings.DeepSeek : settings.Anthropic.Usable ? settings.Anthropic : null;
+        // OpenAI looks the times up on the web; the first of the others answers from memory. Without OpenAI two
+        // others are asked, and only what both give is used.
+        var services = settings.CrossCheck();
+        var web = services.FirstOrDefault(e => e.Provider == AiProvider.OpenAI);
+        var memories = services.Where(e => e.Provider != AiProvider.OpenAI).Take(web == null ? 2 : 1).ToList();
+        var memory = memories.FirstOrDefault();
+        var second = memories.Skip(1).FirstOrDefault();
         if (web == null && memory == null) return changed;
         var toAsk = seasons.Where(s => s.Any(Missing) && !skip.Contains("ai:f1-start-" + s.Key)).ToList();
         if (toAsk.Count == 0) return changed;
 
         log.Report($"AI: real F1 start times for {toAsk.Count} season(s)" +
                    (web != null ? $", looked up on the web by {web.Name} ({web.Model})" : "") +
-                   (memory != null ? $", checked by {memory.Name} ({memory.Model})" : "") +
-                   "; a time is used when it has a web source or both give it.");
+                   (memory != null ? $", {(web != null ? "checked by" : "from")} {string.Join(" and ", memories.Select(m => $"{m.Name} ({m.Model})"))}" : "") +
+                   (web != null ? "; a time is used when it has a web source or both give it." : second != null ? "; a time is used when both give it." : "."));
 
         var total = 0;
         var failed = 0;
@@ -72,7 +76,7 @@ public static class AiStartTimes
             {
                 var races = season.Where(Missing).OrderBy(r => Round(r)).ToList();
                 var prompt = SeasonPrompt(season.Key, races);
-                var webTask = web == null ? Task.FromResult<Dictionary<int, (TimeSpan, string?)>?>(null) : Ask(async () =>
+                var webTask = web == null ? second == null ? Task.FromResult<Dictionary<int, (TimeSpan, string?)>?>(null) : FromMemory(second) : Ask(async () =>
                 {
                     var (text, _) = await AiClient.WebSearchAsync(web, prompt + "\nLook the times up on the web now (race reports, " +
                         "contemporary newspapers, TV listings, motorsport archives) without asking whether to proceed: this runs unattended. " +
@@ -80,20 +84,23 @@ public static class AiStartTimes
                     var a = text.IndexOf('{');
                     var b = text.LastIndexOf('}');
                     if (a < 0 || b <= a) throw new AiException($"{web.Name} web search: the answer wasn't JSON.");
-                    // A time without its own source needs DeepSeek to give the same one.
+                    // A time without its own source needs the other service to give the same one.
                     return Parse(JsonNode.Parse(text[a..(b + 1)]) as JsonObject ?? new JsonObject());
                 }, web.Name, season.Key, log, lockObj);
-                var memTask = memory == null ? Task.FromResult<Dictionary<int, (TimeSpan, string?)>?>(null) : Ask(async () =>
+                var memTask = memory == null ? Task.FromResult<Dictionary<int, (TimeSpan, string?)>?>(null) : FromMemory(memory);
+                Task<Dictionary<int, (TimeSpan, string?)>?> FromMemory(AiEndpoint ep) => Ask(async () =>
                 {
-                    var o = await new AiClient(new[] { memory }).CompleteJsonAsync(new[]
+                    var o = await new AiClient(new[] { ep }) { WaitForLimits = true }.CompleteJsonAsync(new[]
                     {
                         AiMessage.System("You are an expert on Formula One history. Be accurate; leave out a time you don't know."),
                         AiMessage.User(prompt),
                     }, ct);
                     // From memory: never a source.
                     return Parse(o).ToDictionary(x => x.Key, x => (x.Value.Time, (string?)null));
-                }, memory.Name, season.Key, log, lockObj);
+                }, ep.Name, season.Key, log, lockObj);
                 var answers = await Task.WhenAll(webTask, memTask);
+                // With one service set up, the other answer is always empty.
+                var asked = (web != null || second != null ? 1 : 0) + (memory != null ? 1 : 0);
                 if (answers.All(a => a == null)) { Interlocked.Increment(ref failed); return; }
                 var w = answers[0] ?? new();
                 var m = answers[1] ?? new();
@@ -108,7 +115,7 @@ public static class AiStartTimes
                     TimeSpan? pick = null;
                     if (hasW && wt.Item2 != null) { pick = wt.Item1; sourced++; }
                     else if (hasW && hasM && Math.Abs((wt.Item1 - mt.Item1).TotalMinutes) <= 15) { pick = wt.Item1; agreed++; }
-                    else if (web == null && hasM) { pick = mt.Item1; agreed++; } // DeepSeek only: its answer as it is
+                    else if (web == null && second == null && hasM) { pick = mt.Item1; agreed++; } // the only one asked: its answer as it is
                     else if (hasW || hasM) open++;
                     if (pick is { } p) found[round.ToString(CultureInfo.InvariantCulture)] = p.ToString(@"hh\:mm", CultureInfo.InvariantCulture);
                 }
@@ -120,9 +127,9 @@ public static class AiStartTimes
                     var n = Apply(season, found);
                     changed += n;
                     total += n;
-                    if (answers.All(a => a != null) && n > 0) skip.Add("ai:f1-start-" + season.Key);
+                    if (answers.Count(a => a != null) == asked && n > 0) skip.Add("ai:f1-start-" + season.Key);
                     log.Report($"  F1 {season.Key}: {n} of {races.Count} start times" +
-                               (sourced + agreed > 0 ? $" ({sourced} from web sources, {agreed} given by both)" : "") +
+                               (sourced + agreed > 0 ? web == null ? "" : $" ({sourced} from web sources, {agreed} given by both)" : "") +
                                (open > 0 ? $", {open} unsure" : ""));
                     try { AppData.Save(cachePath, cache); } catch { /* only saves asking again */ }
                 }

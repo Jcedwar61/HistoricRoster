@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.IO;
 using System.Runtime.CompilerServices;
@@ -23,16 +24,14 @@ public class RaceItem : Observable
     public string Category => Roster.Category ?? "";
     public int Year => Roster.Year ?? 0;
     public string Subtitle => $"{Roster.Category} · {Roster.Track?.Name}";
+    private string? _searchText;
+    /// <summary>What the search box looks in, already without accents and capitals.</summary>
+    public string SearchText => _searchText ??= TextFold.Fold($"{Name} {Category} {Year} {Roster.Track?.Name} {Roster.Series}");
 
+    // Installed real cars (-1 until checked), all of them, and the missing ones that can get a stand-in of the same class.
     private int _ready = -1, _total, _standIns;
     private bool _trackReady;
 
-    /// <summary>Installed real cars; -1 until checked.</summary>
-    public int Ready => _ready;
-    public int Total => _total;
-    /// <summary>Missing real cars that can get a stand-in of the same class.</summary>
-    public int StandIns => _standIns;
-    public bool TrackReady => _trackReady;
     public bool FullyReady => _ready > 0 && _ready == _total && _trackReady;
     public bool Runnable => (_ready > 0 || _standIns > 0) && _trackReady;
 
@@ -73,7 +72,9 @@ public class GridRow : Observable
     public string Class { get; init; } = "";
     /// <summary>Real finishing position within the class, in a multi-class race.</summary>
     public int? RealClassPosition { get; init; }
-    public ImageSource? Thumbnail { get; init; }
+    private ImageSource? _thumbnail;
+    /// <summary>The livery's picture; it comes in after the row is shown.</summary>
+    public ImageSource? Thumbnail { get => _thumbnail; set { if (_thumbnail == value) return; _thumbnail = value; Changed(); } }
     public string ToolTipText => IsStandIn
         ? $"The real {Car.Entry.Car ?? "car"} isn't installed: {Car.Model} stands in for it. Get the real car from the missing list."
         : "";
@@ -103,7 +104,7 @@ public class MissingRow
     /// <summary>For a missing car: one of the race entries that need it (for "I have it").</summary>
     public ResolvedCar? Car { get; init; }
     public System.Windows.Visibility PickVisibility
-        => Car != null ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
+        => Car != null ? System.Windows.Visibility.Visible : System.Windows.Visibility.Hidden; // keeps the rows' columns in line
     public string Kind => Item.Kind == "track" ? "Track" : "Car";
     public string Label => Item.Label;
     public System.Windows.Visibility OtherSitesVisibility
@@ -138,20 +139,34 @@ public static class Ui
         return string.IsNullOrWhiteSpace(n) ? $"{realDriver} (you)" : $"{n!.Trim()} (as {realDriver})";
     }
 
-    /// <summary>Loads a preview image without locking the file; null when missing or unreadable.</summary>
+    // Small pictures already read, by file, its time and the width (a livery made again has the same file name).
+    private static readonly ConcurrentDictionary<(string, DateTime, int), ImageSource> Images = new();
+
+    /// <summary>Loads a preview image without locking the file; null when missing or unreadable. From any thread.</summary>
     public static ImageSource? LoadImage(string? path, int decodeWidth)
     {
-        if (path == null || !File.Exists(path)) return null;
+        if (path == null) return null;
         try
         {
+            var file = new FileInfo(path);
+            if (!file.Exists) return null;
+            var key = (path, file.LastWriteTimeUtc, decodeWidth);
+            if (Images.TryGetValue(key, out var known)) return known;
             var img = new BitmapImage();
             img.BeginInit();
             img.CacheOption = BitmapCacheOption.OnLoad;
             img.CreateOptions = BitmapCreateOptions.IgnoreColorProfile;
             img.DecodePixelWidth = decodeWidth;
-            img.UriSource = new Uri(path);
+            // From memory: given the file's name, WPF can keep the file open (the livery then can't be removed), and shows
+            // a remade livery as it was.
+            img.StreamSource = new MemoryStream(File.ReadAllBytes(path));
             img.EndInit();
             img.Freeze();
+            if (decodeWidth > 0)
+            {
+                if (Images.Count > 500) Images.Clear();
+                Images[key] = img;
+            }
             return img;
         }
         catch
@@ -201,7 +216,7 @@ public class AppSettings
     public bool SimCastContext { get; set; } = true;
     /// <summary>Start SimCast with each race (when it isn't open already).</summary>
     public bool StartSimCast { get; set; }
-    /// <summary>OpenAI / DeepSeek: keys (encrypted), models and which features use them.</summary>
+    /// <summary>The AI services: keys (encrypted), models and which features use them.</summary>
     public AiSettings Ai { get; set; } = new();
     /// <summary>Main window size and position, so it reopens where it was left.</summary>
     public double WindowWidth { get; set; } = 1400;
@@ -236,8 +251,8 @@ public class AppSettings
     {
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
-            File.WriteAllText(FilePath, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
+            // Through a temporary file: a crash halfway must not lose the settings and keys.
+            AppData.WriteText(FilePath, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
         }
         catch { /* settings are a convenience */ }
     }

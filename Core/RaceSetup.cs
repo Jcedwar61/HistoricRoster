@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace HistoricRosterPlugin;
 
@@ -229,7 +230,7 @@ public static class RealRaceTime
 
     /// <summary>The event's usual local start ("16:00" for Le Mans), when the roster has one.</summary>
     public static TimeSpan? UsualStart(Roster r)
-        => r.UsualLocalTime != null && TimeSpan.TryParse(r.UsualLocalTime, CultureInfo.InvariantCulture, out var t) ? t : null;
+        => r.UsualLocalTime != null && TimeSpan.TryParse(r.UsualLocalTime, CultureInfo.InvariantCulture, out var t) && t >= TimeSpan.Zero && t < TimeSpan.FromDays(1) ? t : null;
 
     /// <summary>Real day and place only (the start time and weather stay as picked).</summary>
     public static void ApplyPlace(RaceSetup s, ContentLibrary? lib)
@@ -247,13 +248,14 @@ public static class RealRaceTime
     public static void Apply(RaceSetup s, Conditions c, ContentLibrary? lib, string acRoot, string? raceIniPath)
     {
         ApplyPlace(s, lib);
-        s.TimeOfDay = TimeSpan.FromMinutes(Math.Round(c.LocalStart.TotalMinutes));
+        s.TimeOfDay = TimeSpan.FromMinutes(Math.Round(c.LocalStart.TotalMinutes) % 1440);
         if (c.Date != null) s.RaceDate = c.Date;
         if (c.Latitude != null && c.Longitude != null) { s.Latitude = c.Latitude; s.Longitude = c.Longitude; }
         s.UtcOffsetSeconds = c.UtcOffsetSeconds;
         s.TimeZone = c.TimeZone;
         s.WeatherFxType = c.WeatherFxType;
-        s.WeatherController = WeatherControllers.Preferred(acRoot, raceIniPath != null ? WeatherControllers.Current(raceIniPath) : null);
+        // (Once per setup: it reads race.ini, and this runs with every change of a setting.)
+        s.WeatherController ??= WeatherControllers.Preferred(acRoot, raceIniPath != null ? WeatherControllers.Current(raceIniPath) : null);
         s.AmbientTemperature = (int)Math.Round(c.AirTemp);
         s.RoadTemperature = s.AmbientTemperature + (c.IsNight ? 2 : c.RainMmPerHour > 0.2 ? 3 : 8);
     }
@@ -319,7 +321,7 @@ public static class RaceIniWriter
         // Time zone on race day.
         TimeZoneInfo? tz = null;
         if (s.TimeZone != null) try { tz = TimeZoneInfo.FindSystemTimeZoneById(s.TimeZone); } catch { /* unknown id */ }
-        var localStart = s.RaceDate?.ToDateTime(TimeOnly.FromTimeSpan(s.TimeOfDay));
+        var localStart = s.RaceDate?.ToDateTime(TimeOnly.MinValue) + s.TimeOfDay;
         int? offset = s.UtcOffsetSeconds ?? (tz != null && localStart != null ? (int)tz.GetUtcOffset(localStart.Value).TotalSeconds : null);
         int? baseOffset = tz != null ? (int)tz.BaseUtcOffset.TotalSeconds : offset;
 
@@ -383,6 +385,21 @@ public static class RaceIniWriter
     /// <summary>The backup made by the last Write (null when there was no race.ini to back up).</summary>
     public static string? LastBackup { get; private set; }
 
+    /// <summary>Keeps the newest 20 backups: every race written makes one.</summary>
+    private static void RemoveOldBackups(string racePath)
+    {
+        var name = Path.GetFileName(racePath);
+        try
+        {
+            // The names sort by time.
+            foreach (var old in Directory.EnumerateFiles(Path.GetDirectoryName(Path.GetFullPath(racePath))!, name + ".*.bak")
+                         .Where(f => Regex.IsMatch(Path.GetFileName(f)[name.Length..], @"^\.\d{8}-\d{6}-\d{3}\.bak$"))
+                         .OrderDescending(StringComparer.Ordinal).Skip(20).ToList())
+                File.Delete(old);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* only tidying up */ }
+    }
+
     public static string Write(RaceSetup setup, string racePath)
     {
         var ini = File.Exists(racePath) ? IniDocument.Load(racePath) : new IniDocument();
@@ -397,6 +414,7 @@ public static class RaceIniWriter
         {
             LastBackup = $"{racePath}.{DateTime.Now:yyyyMMdd-HHmmss-fff}.bak";
             File.Copy(racePath, LastBackup, overwrite: true);
+            RemoveOldBackups(racePath);
         }
 
         ini.RemoveSections(s => s.StartsWith("CAR_", StringComparison.OrdinalIgnoreCase)
@@ -695,10 +713,22 @@ public static class AcLauncher
                 ? @"Software\Classes\acmanager\shell\open\command" : @"acmanager\shell\open\command");
             if (key?.GetValue(null) is not string command) continue;
             // "F:\Content Manager.exe" "%1"
-            var exe = command.StartsWith('"') ? command[1..command.IndexOf('"', 1)] : command.Split(' ')[0];
-            if (File.Exists(exe)) return exe;
+            if (ExeOf(command) is { } exe && File.Exists(exe)) return exe;
         }
         return null;
+    }
+
+    /// <summary>The program in a registry open command: quoted, or a plain path that can hold spaces.</summary>
+    public static string? ExeOf(string command)
+    {
+        command = command.Trim();
+        if (command.StartsWith('"'))
+        {
+            var end = command.IndexOf('"', 1);
+            return end > 1 ? command[1..end] : null;
+        }
+        var exe = command.IndexOf(".exe", StringComparison.OrdinalIgnoreCase);
+        return exe > 0 ? command[..(exe + 4)] : command.Length > 0 ? command.Split(' ')[0] : null;
     }
 
     /// <summary>
@@ -724,31 +754,5 @@ public static class AcLauncher
         if (LaunchViaContentManager(raceIniPath)) return "through Content Manager";
         Launch(acRoot);
         return "directly (Content Manager isn't installed)";
-    }
-}
-
-/// <summary>AC's three-letter nation codes (ac.NationCode) for the nationalities in the race data.</summary>
-public static class NationCodes
-{
-    private static readonly Dictionary<string, string> ByNationality = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ["British"] = "GBR", ["English"] = "GBR", ["Scottish"] = "GBR", ["Welsh"] = "GBR", ["Italian"] = "ITA",
-        ["French"] = "FRA", ["German"] = "DEU", ["East German"] = "DEU", ["Brazilian"] = "BRA", ["American"] = "USA",
-        ["Finnish"] = "FIN", ["Spanish"] = "ESP", ["Australian"] = "AUS", ["Japanese"] = "JPN", ["Austrian"] = "AUT",
-        ["Dutch"] = "NLD", ["Canadian"] = "CAN", ["Belgian"] = "BEL", ["Mexican"] = "MEX", ["Swedish"] = "SWE",
-        ["Swiss"] = "CHE", ["New Zealander"] = "NZL", ["Argentine"] = "ARG", ["Argentinian"] = "ARG", ["Monegasque"] = "MCO",
-        ["Danish"] = "DNK", ["Russian"] = "RUS", ["South African"] = "ZAF", ["Thai"] = "THA", ["Colombian"] = "COL",
-        ["Venezuelan"] = "VEN", ["Polish"] = "POL", ["Portuguese"] = "PRT", ["Chinese"] = "CHN", ["Irish"] = "IRL",
-        ["Indian"] = "IND", ["Chilean"] = "CHL", ["Hungarian"] = "HUN", ["Rhodesian"] = "ZWE", ["Malaysian"] = "MYS",
-        ["Indonesian"] = "IDN", ["Liechtensteiner"] = "LIE", ["Uruguayan"] = "URY", ["Czech"] = "CZE",
-    };
-
-    /// <summary>The code for a nationality ("French" → "FRA"); a three-letter code is kept as it is; null when unknown.</summary>
-    public static string? Of(string? nationality)
-    {
-        if (string.IsNullOrWhiteSpace(nationality)) return null;
-        var n = nationality.Trim();
-        if (ByNationality.TryGetValue(n, out var code)) return code;
-        return n.Length == 3 && n.All(char.IsLetter) ? n.ToUpperInvariant() : null;
     }
 }

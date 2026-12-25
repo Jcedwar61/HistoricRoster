@@ -60,8 +60,8 @@ public class ImsaImporter
 
     // ---------------------------------------------------------------- the archive's folders
 
-    private static readonly Regex DirLink = new("href=\"([^\"?/][^\"]*)/\"", RegexOptions.IgnoreCase);
-    private static readonly Regex CsvLink = new("href=\"([^\"?/][^\"]*\\.csv)\"", RegexOptions.IgnoreCase);
+    private static readonly Regex DirLink = new("href=\"([^\"?/][^\"]*)/\"", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex CsvLink = new("href=\"([^\"?/][^\"]*\\.csv)\"", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private static async Task<List<(string Name, string Url)>> DirsAsync(string url, CancellationToken ct)
         => DirLink.Matches(await ImportHttp.GetTextAsync(url, ct) ?? "").Select(m => (Uri.UnescapeDataString(m.Groups[1].Value), url + m.Groups[1].Value + "/")).ToList();
@@ -79,17 +79,17 @@ public class ImsaImporter
         foreach (var ev in await DirsAsync(season.Url, ct))
         {
             ct.ThrowIfCancellationRequested();
-            var isRoar = Regex.IsMatch(ev.Name, "roar", RegexOptions.IgnoreCase);
-            if (Regex.IsMatch(Regex.Replace(ev.Name, @"^\d+_", ""), @"\btest\b|pccna|^lst\b|^gt3 -", RegexOptions.IgnoreCase)) continue;
-            var champ = (await DirsAsync(ev.Url, ct)).FirstOrDefault(d => Regex.IsMatch(d.Name, series.FolderPattern, RegexOptions.IgnoreCase));
+            var isRoar = Regex.IsMatch(ev.Name, "roar", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            if (Regex.IsMatch(Regex.Replace(ev.Name, @"^\d+_", ""), @"\btest\b|pccna|^lst\b|^gt3 -", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)) continue;
+            var champ = (await DirsAsync(ev.Url, ct)).FirstOrDefault(d => Regex.IsMatch(d.Name, series.FolderPattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant));
             if (champ.Url == null) continue;
             if (isRoar) { roar = champ.Url; continue; }
             foreach (var s in await DirsAsync(champ.Url, ct))
             {
-                var m = Regex.Match(s.Name, @"^(\d{12})_(Race.*)$", RegexOptions.IgnoreCase);
+                var m = Regex.Match(s.Name, @"^(\d{12})_(Race.*)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
                 if (!m.Success || !DateTime.TryParseExact(m.Groups[1].Value, "yyyyMMddHHmm", CultureInfo.InvariantCulture, DateTimeStyles.None, out var start)) continue;
                 races.Add(new ImsaRaceRef(series, year, Regex.Replace(ev.Name, @"^\d+_", ""), m.Groups[2].Value, start, s.Url, champ.Url)
-                    { RoarSeriesUrl = Regex.IsMatch(ev.Name, "daytona", RegexOptions.IgnoreCase) ? roar : null });
+                    { RoarSeriesUrl = Regex.IsMatch(ev.Name, "daytona", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) ? roar : null });
             }
             await Task.Delay(100, ct);
         }
@@ -114,19 +114,20 @@ public class ImsaImporter
         var winnerTime = Hours(rows[0].GetValueOrDefault("TOTAL_TIME"));
         var y = race.Year;
         var wt = race.Series == WeatherTech;
+        var date = race.LocalStart.ToString("MMdd", CultureInfo.InvariantCulture);
         // The classic races keep the ids (and names) of their Wikipedia copies, which these official results replace.
         (string Id, string Name)? classic = !wt ? null
             : key == "daytona road course" && winnerTime >= 20 ? ($"daytona-24-{y}", $"{y} 24 Hours of Daytona")
             : key == "sebring" && winnerTime >= 10 ? ($"sebring-{y}", $"{y} 12 Hours of Sebring")
             : key == "road atlanta" && winnerTime >= 9 ? ($"petit-le-mans-{y}", $"{y} Petit Le Mans")
-            : key == "watkins glen" && winnerTime >= 5.5 ? (RosterIds.Slugify($"imsa-{y}-six-hours-of-the-glen-{race.LocalStart:MMdd}"), $"{y} 6 Hours of The Glen")
+            : key == "watkins glen" && winnerTime >= 5.5 ? (RosterIds.Slugify($"imsa-{y}-six-hours-of-the-glen-{date}"), $"{y} 6 Hours of The Glen")
             : null;
         var sessionSuffix = Regex.IsMatch(race.Session, @"\d") ? " " + race.Session.Trim() : "";
         var label = wt ? "IMSA" : "Michelin Pilot Challenge";
 
         return new Roster
         {
-            Id = classic?.Id ?? RosterIds.Slugify($"{race.Series.Key}-{y}-{key}-{race.LocalStart:MMdd}{sessionSuffix}"),
+            Id = classic?.Id ?? RosterIds.Slugify($"{race.Series.Key}-{y}-{key}-{date}{sessionSuffix}"),
             Name = classic?.Name ?? $"{y} {label} {circuit.Replace(" road course", "")}{sessionSuffix}",
             Category = race.Series.Category(y),
             Series = race.Series.Name,
@@ -144,7 +145,7 @@ public class ImsaImporter
     public static (string Name, string Key, double? Lat, double? Lon) Circuit(string eventName)
     {
         foreach (var c in Circuits)
-            if (Regex.IsMatch(eventName, c.Pattern, RegexOptions.IgnoreCase)) return (c.Name, c.Key, c.Lat, c.Lon);
+            if (Regex.IsMatch(eventName, c.Pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)) return (c.Name, c.Key, c.Lat, c.Lon);
         var name = Regex.Replace(eventName, @"\s*\(.*?\)", "").Trim();
         return (name, name.ToLowerInvariant(), null, null);
     }
@@ -152,14 +153,14 @@ public class ImsaImporter
     /// <summary>The official results file (else provisional / unofficial); for long races it is in the last "Hour" folder.</summary>
     private static async Task<string?> ResultsCsvAsync(string raceUrl, CancellationToken ct)
     {
-        var files = (await CsvsAsync(raceUrl, ct)).Where(f => Regex.IsMatch(f.Name, ResultsFile, RegexOptions.IgnoreCase)).ToList();
+        var files = (await CsvsAsync(raceUrl, ct)).Where(f => Regex.IsMatch(f.Name, ResultsFile, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)).ToList();
         if (files.Count == 0)
         {
-            var last = (await DirsAsync(raceUrl, ct)).Where(d => Regex.IsMatch(d.Name, @"^\d+_Hour", RegexOptions.IgnoreCase))
-                .OrderBy(d => int.Parse(Regex.Match(d.Name, @"Hour\s*(\d+)", RegexOptions.IgnoreCase) is { Success: true } h ? h.Groups[1].Value : "0"))
+            var last = (await DirsAsync(raceUrl, ct)).Where(d => Regex.IsMatch(d.Name, @"^\d+_Hour", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+                .OrderBy(d => int.Parse(Regex.Match(d.Name, @"Hour\s*(\d+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) is { Success: true } h ? h.Groups[1].Value : "0"))
                 .LastOrDefault();
             if (last.Url != null)
-                files = (await CsvsAsync(last.Url, ct)).Where(f => Regex.IsMatch(f.Name, ResultsFile, RegexOptions.IgnoreCase)).ToList();
+                files = (await CsvsAsync(last.Url, ct)).Where(f => Regex.IsMatch(f.Name, ResultsFile, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)).ToList();
         }
         var best = files.OrderBy(f => Preference(f.Name)).FirstOrDefault();
         return best.Url == null ? null : await ImportHttp.GetTextAsync(best.Url, ct);
@@ -169,9 +170,9 @@ public class ImsaImporter
     private const string ResultsFile = @"^\d\d_Results(?!.*\bby\b)[^/]*\.csv$";
 
     private static int Preference(string file)
-        => Regex.IsMatch(file, "official", RegexOptions.IgnoreCase) ? 0
-            : Regex.IsMatch(file, "provisional", RegexOptions.IgnoreCase) ? 2
-            : Regex.IsMatch(file, "unofficial", RegexOptions.IgnoreCase) ? 3 : 1;
+        => Regex.IsMatch(file, "unofficial", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) ? 3 // before "official", which it contains
+            : Regex.IsMatch(file, "provisional", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) ? 2
+            : Regex.IsMatch(file, "official", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) ? 0 : 1;
 
     /// <summary>
     /// Starting positions from qualifying: IMSA grids line up class by class (fastest class first), each class in its
@@ -181,7 +182,7 @@ public class ImsaImporter
     {
         async Task<List<(string Name, string Url)>> Qualifying(string seriesUrl)
             => (await DirsAsync(seriesUrl, ct))
-                .Select(d => (d, M: Regex.Match(d.Name, @"^(\d{12})_Qualif", RegexOptions.IgnoreCase)))
+                .Select(d => (d, M: Regex.Match(d.Name, @"^(\d{12})_Qualif", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)))
                 .Where(x => x.M.Success && string.CompareOrdinal(x.M.Groups[1].Value, race.LocalStart.ToString("yyyyMMddHHmm", CultureInfo.InvariantCulture)) < 0)
                 .Select(x => x.d).ToList();
         var sessions = await Qualifying(race.SeriesUrl);
@@ -189,7 +190,7 @@ public class ImsaImporter
         var order = new Dictionary<string, (int Rank, double Time)>(StringComparer.OrdinalIgnoreCase);
         foreach (var s in sessions)
         {
-            var file = (await CsvsAsync(s.Url, ct)).Where(f => Regex.IsMatch(f.Name, ResultsFile, RegexOptions.IgnoreCase))
+            var file = (await CsvsAsync(s.Url, ct)).Where(f => Regex.IsMatch(f.Name, ResultsFile, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
                 .OrderBy(f => Preference(f.Name)).FirstOrDefault();
             if (file.Url == null || await ImportHttp.GetTextAsync(file.Url, ct) is not { } text) continue;
             var rank = 0;
@@ -245,7 +246,8 @@ public class ImsaImporter
         var rows = new List<Dictionary<string, string>>();
         foreach (var line in lines.Skip(1))
         {
-            var cells = line.Split(';');
+            // A ";" inside quotes belongs to the text.
+            var cells = Regex.Split(line, @";(?=(?:[^""]*""[^""]*"")*[^""]*$)");
             var row = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             for (var i = 0; i < header.Count && i < cells.Length; i++)
                 if (header[i].Length > 0) row.TryAdd(header[i], cells[i].Trim().Trim('"'));

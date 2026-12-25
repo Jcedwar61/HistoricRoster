@@ -85,7 +85,7 @@ public class Workspace
             if (name.StartsWith('_') || name.StartsWith("content_catalog") || name == RosterDatabase.DefaultFileName) continue;
             Roster? r = null;
             try { r = JsonSerializer.Deserialize<Roster>(File.ReadAllText(file), RosterJson.Options); } catch { /* not a roster */ }
-            if (r == null || r.Entries.Count == 0) continue;
+            if (r?.Entries is not { Count: > 0 }) continue;
             r.Id = Path.GetFileNameWithoutExtension(file).ToLowerInvariant();
             if (string.IsNullOrWhiteSpace(r.Name)) r.Name = r.Id;
             ids.Add(r.Id);

@@ -14,7 +14,6 @@ namespace HistoricRosterPlugin;
 public static class ChampionshipImporter
 {
     public record ChampSeat(string Name, string Car, string? Skin, string? Nationality);
-    public record ChampRound(string Track);
     public record Champ(string File, string Name, int? Year, List<ChampSeat> Seats, List<string> Rounds, List<string> SlashRounds);
 
     public record Report(string File, string Name, int? Year, string? Category, int SeatRules, int DriversFound, int Seats,
@@ -63,7 +62,7 @@ public static class ChampionshipImporter
             catch { /* companion is optional */ }
         }
 
-        var year = YearIn(name) ?? YearIn(Path.GetFileNameWithoutExtension(file)) ?? YearIn(Path.GetDirectoryName(file));
+        var year = YearIn(name) ?? YearIn(Path.GetFileNameWithoutExtension(file)) ?? YearIn(Path.GetFileName(Path.GetDirectoryName(file)));
         return new Champ(file, name, year, seats, rounds, slash);
     }
 
@@ -129,7 +128,7 @@ public static class ChampionshipImporter
 
             // Category: what most of its cars are.
             var category = champ.Seats
-                .Select(s => lib?.Cars.FirstOrDefault(c => c.Folder.Equals(s.Car, StringComparison.OrdinalIgnoreCase)) is { } info
+                .Select(s => lib?.Car(s.Car) is { } info
                     ? info.Category
                     : ContentLibrary.Classify(s.Car, null, Array.Empty<string>(), null, champ.Year, s.Car))
                 .Where(c => c != null)
@@ -137,7 +136,7 @@ public static class ChampionshipImporter
 
             // Season: from the championship name, else the cars' year.
             var year = champ.Year ?? champ.Seats
-                .Select(s => lib?.Cars.FirstOrDefault(c => c.Folder.Equals(s.Car, StringComparison.OrdinalIgnoreCase))?.Year)
+                .Select(s => lib?.Car(s.Car)?.Year)
                 .Where(y => y != null).GroupBy(y => y).OrderByDescending(g => g.Count()).Select(g => g.Key).FirstOrDefault();
 
             if (year == null)
@@ -211,7 +210,9 @@ public static class ChampionshipImporter
                 if (!seenTracks.Add($"{year}|{circuitKey}")) continue;
                 catalog.Tracks.Add(new TrackRule
                 {
-                    Match = new List<string> { circuitKey },
+                    // (Rules match by part of the name: "nascar-track-14" would also be in "nascar-track-140".)
+                    Match = new List<string> { TrackChoices.MatchKey(race.Track) },
+                    Exclude = ContentResolver.OtherVersions(new[] { TrackChoices.MatchKey(race.Track) }),
                     YearFrom = year,
                     YearTo = year,
                     Category = category,

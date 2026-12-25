@@ -50,9 +50,9 @@
                                 ToolTip="Compare your last race with the real result"/>
                         <Border Width="1" Height="22" Background="#26FFFFFF" Margin="6,0,12,0"/>
                         <Button Content="✦  Ask AI" Style="{StaticResource ToolbarButton}" Click="AskAi_Click"
-                                ToolTip="Ask the AI (OpenAI / DeepSeek) about this race, the program, an error or motorsport history"/>
+                                ToolTip="Ask the AI about this race, the program, an error or motorsport history"/>
                         <Button Content="AI settings" Style="{StaticResource ToolbarButton}" Click="AiSettings_Click"
-                                ToolTip="OpenAI and DeepSeek API keys and models"/>
+                                ToolTip="AI services: Google Gemini (free), OpenAI, DeepSeek and Anthropic"/>
                         <Border Width="1" Height="22" Background="#26FFFFFF" Margin="6,0,12,0"/>
                         <Button Content="⚙" Style="{StaticResource ToolbarButton}" Click="Settings_Click" ToolTip="Settings" FontSize="15"
                                 Padding="9,3" Width="34" Height="32"/>
@@ -250,9 +250,9 @@
                             </Border>
 
                             <Border Grid.Column="2" Style="{StaticResource CardBorder}">
-                                <StackPanel x:Name="SettingsPanel">
+                                <StackPanel>
                                     <TextBlock Text="RACE SETTINGS" Style="{StaticResource CardTitle}"/>
-                                    <Grid>
+                                    <Grid x:Name="SettingsPanel">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="110"/>
                                             <ColumnDefinition Width="*"/>
@@ -377,7 +377,7 @@
                                             ToolTip="Ask the AI whether any of your installed cars and tracks is one of these real ones (mods with odd names). You confirm before anything is used."/>
                                     <Button x:Name="AiFindOnlineButton" Content="Find online with AI" DockPanel.Dock="Right" Style="{StaticResource SmallButton}"
                                             Click="AiFindOnline_Click" Margin="6,0,0,0"
-                                            ToolTip="Ask OpenAI (searching the web) and DeepSeek for the best mods of these real cars and tracks. Links are checked before they're shown."/>
+                                            ToolTip="Ask the AI for the best mods of these real cars and tracks. Links are checked before they're shown."/>
                                     <TextBlock x:Name="MissingTitle" Style="{StaticResource CardTitle}" Foreground="{StaticResource Bad}" Margin="0" VerticalAlignment="Center"/>
                                     <Button x:Name="GetAllButton" Content="Get all missing" DockPanel.Dock="Right" HorizontalAlignment="Right"
                                             Style="{StaticResource SmallButton}" Click="GetAll_Click" Margin="0"
@@ -422,8 +422,10 @@
                                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                                             <Button x:Name="FindLiveriesButton" Content="Find liveries online" Style="{StaticResource SmallButton}" Click="FindLiveries_Click"
                                                     ToolTip="Opens a livery search for these cars; livery packs you download are installed automatically"/>
-                                            <Button x:Name="GenerateLiveriesButton" Content="Generate liveries" Style="{StaticResource SmallButton}" Click="GenerateLiveries_Click"
-                                                    ToolTip="Makes a recoloured livery with the driver's name, number and team for each driver without one"/>
+                                            <Button x:Name="PaintLiveriesButton" Content="Paint with Gemini" Style="{StaticResource SmallButton}" Click="PaintLiveries_Click"
+                                                    ToolTip="Google Gemini paints each driver's real livery on the car's own texture: free in the Gemini app, or with the paid API"/>
+                                            <Button x:Name="GenerateLiveriesButton" Content="Recolour quickly" Style="{StaticResource SmallButton}" Click="GenerateLiveries_Click"
+                                                    ToolTip="Makes a recoloured livery with the driver's name, number and team for each driver without one, on this PC in seconds"/>
                                             <Button x:Name="RemoveGeneratedButton" Content="Remove generated" Style="{StaticResource SmallButton}" Click="RemoveGenerated_Click" Margin="0"
                                                     ToolTip="Deletes the liveries this program generated for these cars (folders starting with hr_)"/>
                                         </StackPanel>
@@ -469,7 +471,7 @@
                                                 </GridViewColumn.CellTemplate>
                                             </GridViewColumn>
                                             <GridViewColumn Header="NO." Width="48" DisplayMemberBinding="{Binding Number}"/>
-                                            <GridViewColumn Header="DRIVER" Width="180">
+                                            <GridViewColumn Header="DRIVER" Width="160">
                                                 <GridViewColumn.CellTemplate>
                                                     <DataTemplate>
                                                         <StackPanel>
@@ -479,7 +481,7 @@
                                                     </DataTemplate>
                                                 </GridViewColumn.CellTemplate>
                                             </GridViewColumn>
-                                            <GridViewColumn Header="CAR" Width="205">
+                                            <GridViewColumn Header="CAR" Width="196">
                                                 <GridViewColumn.CellTemplate>
                                                     <DataTemplate>
                                                         <StackPanel>
@@ -491,9 +493,9 @@
                                             </GridViewColumn>
                                             <GridViewColumn Header="LIVERY FOLDER" Width="118" DisplayMemberBinding="{Binding Livery}"/>
                                             <GridViewColumn x:Name="ClassColumn" Header="CLASS" Width="0" DisplayMemberBinding="{Binding Class}"/>
-                                            <GridViewColumn x:Name="RealResultColumn" Header="REAL RESULT" Width="84" DisplayMemberBinding="{Binding RealResult}"/>
-                                            <GridViewColumn Header="AI" Width="48" DisplayMemberBinding="{Binding AiText}"/>
-                                            <GridViewColumn Header="" Width="96">
+                                            <GridViewColumn x:Name="RealResultColumn" Header="REAL RESULT" Width="100" DisplayMemberBinding="{Binding RealResult}"/>
+                                            <GridViewColumn Header="AI" Width="46" DisplayMemberBinding="{Binding AiText}"/>
+                                            <GridViewColumn Header="" Width="78">
                                                 <GridViewColumn.CellTemplate>
                                                     <DataTemplate>
                                                         <TextBlock Text="{Binding Status}" Foreground="{Binding StatusBrush}" FontWeight="SemiBold" TextWrapping="Wrap"/>
@@ -511,7 +513,7 @@
                 <!-- Action bar -->
                 <Border x:Name="ActionBar" Grid.Row="1" Style="{StaticResource CardBorder}" Visibility="Collapsed" Padding="18,12" Margin="0,4,10,18">
                     <DockPanel>
-                        <Button x:Name="UndoButton" DockPanel.Dock="Left" Content="Undo" Style="{StaticResource SmallButton}" Margin="0,0,12,0"
+                        <Button x:Name="UndoButton" DockPanel.Dock="Left" Content="Undo" Style="{StaticResource SmallButton}" Margin="0,0,12,0" VerticalAlignment="Center"
                                 Visibility="Collapsed" Click="Undo_Click" ToolTip="Undo the last seat or car change in this race"/>
                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                             <Button x:Name="WriteButton" Content="Write to Assetto Corsa" Click="Write_Click"

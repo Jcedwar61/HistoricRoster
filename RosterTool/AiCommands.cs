@@ -4,8 +4,8 @@ using HistoricRosterPlugin.Ai;
 namespace HistoricRosterPlugin;
 
 /// <summary>
-/// RosterTool ai ...: the AI features (OpenAI / DeepSeek / Anthropic) on the command line. Uses the keys saved in the
-/// Historic Roster program's AI settings, or the OPENAI_API_KEY / DEEPSEEK_API_KEY / ANTHROPIC_API_KEY environment variables.
+/// RosterTool ai ...: the AI features (free and paid services) on the command line. Uses the keys saved in the
+/// Historic Roster program's AI settings, or environment variables (GEMINI_API_KEY, GROQ_API_KEY, OPENAI_API_KEY ...).
 /// </summary>
 internal static class AiCommands
 {
@@ -15,9 +15,10 @@ internal static class AiCommands
           ai search "<plain words>"            Find races from a description ("Senna at Monaco")
           ai match <roster id> [--apply]       Ask the AI which installed cars/track are the missing real ones
           ai ask "<question>"                  Ask about the program, a race or motorsport history
-          ai update-db                         Fill in the database's real F1 chassis names (OpenAI and DeepSeek
-                                               both asked; only names they agree on are written)
-                    [--provider openai|deepseek|anthropic]    use only that service (default: the order in AI settings)
+          ai update-db                         Fill in the database's real F1 chassis names (every service with a key
+                                               is asked; only names they agree on are written)
+                    [--provider <name>]  use only that service: gemini, groq, openrouter, zai (free),
+                                               openai, deepseek, anthropic (default: the order in AI settings)
         """;
 
     public static async Task<int> Run(Cli cli, Func<Workspace> ws, Func<Workspace, string, Roster> find)
@@ -25,10 +26,13 @@ internal static class AiCommands
         var settings = AiSettings.LoadFromProgram();
         var sub = cli.Positional.FirstOrDefault()?.ToLowerInvariant();
         var rest = cli.Positional.Skip(1).ToList();
-        var client = Client(settings, cli.Get("provider"));
+        if (cli.Get("provider") is { } only)
+            settings.Only = Enum.TryParse<AiProvider>(only, ignoreCase: true, out var p) && Enum.IsDefined(p) ? p
+                : throw new InvalidOperationException("--provider takes one of: " + string.Join(", ", Enum.GetNames<AiProvider>()).ToLowerInvariant() + ".");
+        var client = settings.CreateClient();
         if (!client.Configured && sub != null)
         {
-            Console.WriteLine(AiClient.NotConfiguredText + " (Or set OPENAI_API_KEY, DEEPSEEK_API_KEY or ANTHROPIC_API_KEY.)");
+            Console.WriteLine(AiClient.NotConfiguredText + $" (Or set {string.Join(", ", AiService.All.Select(s => s.KeyVariable))}.)");
             return 1;
         }
         var ai = new AiAssistant(client);
@@ -46,7 +50,7 @@ internal static class AiCommands
             {
                 var w = ws();
                 var rosters = w.LoadRosters();
-                var r = await ai.SearchAsync(string.Join(' ', rest), rosters.Select(x => x.Category).OfType<string>().Distinct().Order().ToList());
+                var r = await ai.SearchAsync(string.Join(' ', rest), RaceSeries.Choices(rosters));
                 Console.WriteLine($"{r.Explanation}\nFilters: series {r.Category ?? "any"}, years {r.YearFrom?.ToString() ?? "…"}-{r.YearTo?.ToString() ?? "…"}, words [{string.Join(", ", r.Words)}]");
                 foreach (var x in Filter(rosters, r).Take(40)) Console.WriteLine($"  {x.Id}   {x.Name}");
                 return 0;
@@ -67,10 +71,6 @@ internal static class AiCommands
 
     private static async Task<int> UpdateDb(AiSettings s, Cli cli, Func<Workspace> wsf)
     {
-        var provider = cli.Get("provider")?.ToLowerInvariant();
-        if (provider == "openai") { s.DeepSeekKeyProtected = null; s.AnthropicKeyProtected = null; }
-        if (provider == "deepseek") { s.OpenAiKeyProtected = null; s.AnthropicKeyProtected = null; }
-        if (provider == "anthropic") { s.OpenAiKeyProtected = null; s.DeepSeekKeyProtected = null; }
         var ws = wsf();
         var path = ws.DatabasePath;
         var db = RosterDatabase.Load(path);
@@ -88,13 +88,6 @@ internal static class AiCommands
 
     private class ConsoleLog : IProgress<string> { public void Report(string value) => Console.WriteLine(value); }
 
-    private static AiClient Client(AiSettings s, string? provider) => provider?.ToLowerInvariant() switch
-    {
-        "openai" => new AiClient(new[] { s.OpenAi }),
-        "deepseek" => new AiClient(new[] { s.DeepSeek }),
-        "anthropic" => new AiClient(new[] { s.Anthropic }),
-        _ => s.CreateClient(),
-    };
 
     private static string? Guide()
     {
@@ -118,7 +111,7 @@ internal static class AiCommands
     }
 
     private static IEnumerable<Roster> Filter(IEnumerable<Roster> rosters, AiSearch r) => rosters
-        .Where(x => r.Category == null || string.Equals(x.Category, r.Category, StringComparison.OrdinalIgnoreCase))
+        .Where(x => r.Category == null || RaceSeries.Is(x, r.Category))
         .Where(x => r.YearFrom == null || x.Year >= r.YearFrom)
         .Where(x => r.YearTo == null || x.Year <= r.YearTo)
         .Where(x => r.Words.All(w => TextFold.Contains($"{x.Name} {x.Category} {x.Year} {x.Track?.Name} {x.Series}", w)))
@@ -179,7 +172,7 @@ internal static class AiCommands
             }
         }
 
-        foreach (var ep in new[] { s.OpenAi, s.DeepSeek })
+        foreach (var ep in AiService.All.Select(x => s.Endpoint(x.Provider)))
         {
             if (!ep.Usable) { Console.WriteLine($"SKIP  {ep.Name}: no key"); continue; }
             await Check($"{ep.Name} key + model {ep.Model}", async () => "replied \"" + (await AiClient.TestAsync(ep)).Trim() + "\"");
@@ -198,7 +191,7 @@ internal static class AiCommands
             });
         }
 
-        var client = Client(s, cli.Get("provider"));
+        var client = s.CreateClient();
         if (!client.Configured) return 1;
         var ai = new AiAssistant(client);
         var ws = wsf();
@@ -225,7 +218,7 @@ internal static class AiCommands
         });
         await Check("search", async () =>
         {
-            var r = await ai.SearchAsync("Michael Schumacher's wins at Monza in the Ferrari years", rosters.Select(x => x.Category).OfType<string>().Distinct().Order().ToList());
+            var r = await ai.SearchAsync("Michael Schumacher's wins at Monza in the Ferrari years", RaceSeries.Choices(rosters));
             var hits = Filter(rosters, r).ToList();
             if (hits.Count == 0) throw new Exception($"no races for {r.Category} {r.YearFrom}-{r.YearTo} [{string.Join(",", r.Words)}]");
             return $"{r.Category} {r.YearFrom}-{r.YearTo} [{string.Join(",", r.Words)}] -> {hits.Count} races, e.g. {hits[0].Name}";

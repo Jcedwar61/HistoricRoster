@@ -76,6 +76,9 @@ public class CarRule
     /// road-course version of a stock car for ["sonoma", "watkins glen"]. Null = any circuit.</summary>
     public List<string>? Tracks { get; set; }
 
+    /// <summary>Team and Car must be the entry's whole team or car name ("Lotus 49" isn't "Lotus 49B").</summary>
+    public bool Exact { get; set; }
+
     /// <summary>AC car folder. Null = no AC car known yet (only the download search is offered).</summary>
     public string? Model { get; set; }
     public string? Skin { get; set; }
@@ -94,22 +97,32 @@ public class CarRule
     /// </summary>
     public bool Matches(string? category, int? year, RosterEntry entry)
     {
+        HashSet<string>? words = null;
+        return Matches(category, year, entry, ref words);
+    }
+
+    /// <param name="words">The entry's words, made when a rule first needs them: pass the same variable for each rule.</param>
+    public bool Matches(string? category, int? year, RosterEntry entry, ref HashSet<string>? words)
+    {
         if (Category != null && !string.Equals(Category, category, StringComparison.OrdinalIgnoreCase)
             && !Contains(entry.Class, Category)) return false;
-        if (YearFrom != null && (year == null || year < YearFrom)) return false;
-        if (YearTo != null && (year == null || year > YearTo)) return false;
-        if (Team != null && !EitherContains(entry.Team, Team)) return false;
-        if (Car != null && !EitherContains(entry.Car, Car)) return false;
+        if (!MatchesYear(year)) return false;
+        if (Team != null && !(Exact ? Equal(entry.Team, Team) : EitherContains(entry.Team, Team))) return false;
+        if (Car != null && !(Exact ? Equal(entry.Car, Car) : EitherContains(entry.Car, Car))) return false;
         if (Class != null && !Contains(entry.Class, Class)) return false;
         if (Driver != null && !TextFold.Contains(entry.Driver, Driver)) return false;
         if (Exclude != null && Exclude.Any(x => TextFold.Contains(entry.Car, x))) return false;
         if (CarWords is { Count: > 0 })
         {
-            var words = Words($"{entry.Car} {entry.Team}");
-            if (!CarWords.All(w => words.Contains(TextFold.Fold(w)))) return false;
+            words ??= Words($"{entry.Car} {entry.Team}");
+            foreach (var w in CarWords)
+                if (!words.Contains(TextFold.Fold(w))) return false;
         }
         return true;
     }
+
+    public bool MatchesYear(int? year)
+        => (YearFrom == null || year >= YearFrom) && (YearTo == null || year <= YearTo);
 
     /// <summary>The rule's circuits include this race's circuit (always true without <see cref="Tracks"/>).</summary>
     public bool MatchesTrack(RosterTrack? track)
@@ -118,10 +131,23 @@ public class CarRule
 
     /// <summary>Lower-case, accent-free words: "Ford Falcon (BA)" -> {ford, falcon, ba}.</summary>
     public static HashSet<string> Words(string? text)
-        => System.Text.RegularExpressions.Regex.Split(TextFold.Fold(text), "[^a-z0-9]+").Where(w => w.Length > 0).ToHashSet();
+    {
+        var words = new HashSet<string>();
+        var folded = TextFold.Fold(text);
+        var start = -1;
+        for (var i = 0; i <= folded.Length; i++)
+        {
+            var inWord = i < folded.Length && folded[i] is >= 'a' and <= 'z' or >= '0' and <= '9';
+            if (inWord) { if (start < 0) start = i; }
+            else if (start >= 0) { words.Add(folded[start..i]); start = -1; }
+        }
+        return words;
+    }
 
     private static bool Contains(string? haystack, string needle)
         => haystack != null && haystack.Contains(needle, StringComparison.OrdinalIgnoreCase);
+
+    private static bool Equal(string? value, string ruleValue) => TextFold.Fold(value?.Trim()) == TextFold.Fold(ruleValue.Trim());
 
     /// <summary>Either string contains the other, ignoring case and accents ("Huracán" = "Huracan").</summary>
     private static bool EitherContains(string? value, string ruleValue)
@@ -138,6 +164,9 @@ public class TrackRule
     /// <summary>Only for races of this series (F1, NASCAR, ...). Null = any series. Keeps e.g. an F1 "miami"
     /// rule from matching NASCAR's Homestead-Miami Speedway.</summary>
     public string? Category { get; set; }
+    /// <summary>The rule doesn't apply when the circuit's name or key contains any of these: a rule for Daytona's oval
+    /// with exclude ["road course"] isn't used for the 24 Hours.</summary>
+    public List<string>? Exclude { get; set; }
 
     /// <summary>AC track folder. Null = no AC track known yet (only the download search is offered).</summary>
     public string? Folder { get; set; }
@@ -152,6 +181,7 @@ public class TrackRule
         if (Category != null && !string.Equals(Category, category, StringComparison.OrdinalIgnoreCase)) return false;
         if (YearFrom != null && (year == null || year < YearFrom)) return false;
         if (YearTo != null && (year == null || year > YearTo)) return false;
+        if (Exclude != null && Exclude.Any(x => TextFold.Contains(track.Name, x) || TextFold.Contains(track.Key, x))) return false;
         // Accents ignored: "nurburgring" matches "Nürburgring".
         return Match.Any(m => TextFold.Contains(track.Key, m) || TextFold.Contains(track.Name, m) || TextFold.Contains(track.Locality, m));
     }

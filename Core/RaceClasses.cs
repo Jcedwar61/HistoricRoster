@@ -39,8 +39,4 @@ public static class RaceClasses
         }
         return result;
     }
-
-    /// <summary>"GT1 P2" style text for a class position, or "" when there is none.</summary>
-    public static string Text(RosterEntry e, int? classPosition)
-        => Of(e) is { } c && classPosition is { } p ? $"{c} P{p}" : "";
 }

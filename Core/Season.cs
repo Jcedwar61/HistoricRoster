@@ -51,16 +51,21 @@ public static class Seasons
     /// <summary>The races of a season in date order (one per date and circuit).</summary>
     public static List<Roster> Rounds(IEnumerable<Roster> all, string key)
         => all.Where(r => KeyOf(r) == key && r.Entries.Count > 0)
-            .GroupBy(r => $"{r.Date}|{r.Track?.Name}")
+            .GroupBy(RoundKey)
             .Select(g => g.OrderBy(r => r.Id.Length).First())
             .OrderBy(r => r.Date ?? "").ThenBy(r => r.Id)
             .ToList();
+
+    /// <summary>One race: two copies of it (same day and circuit) are one round, the two races of a double-header aren't
+    /// (nor both Daytona Duels: NASCAR's own race id is in the source).</summary>
+    private static string RoundKey(Roster r)
+        => $"{(r.Id.StartsWith("nascar-", StringComparison.Ordinal) ? r.Source : "")}|{r.Date}|{r.Track?.Name}|{System.Text.RegularExpressions.Regex.Match(r.Id, @"-race-(\d+)$").Groups[1].Value}";
 
     /// <summary>Seasons with at least two races, newest first.</summary>
     public static List<(string Key, string Name, int Rounds)> List(IEnumerable<Roster> all)
         => all.Where(r => r.Year != null && r.Entries.Count > 0)
             .GroupBy(KeyOf)
-            .Select(g => (g.Key, NameOf(g.First()), g.Select(r => $"{r.Date}|{r.Track?.Name}").Distinct().Count()))
+            .Select(g => (g.Key, NameOf(g.First()), g.Select(RoundKey).Distinct().Count()))
             .Where(s => s.Item3 >= 2)
             .OrderByDescending(s => s.Item2)
             .ToList();
@@ -74,10 +79,13 @@ public static class Seasons
                 >= 2010 => new double[] { 25, 18, 15, 12, 10, 8, 6, 4, 2, 1 },
                 >= 2003 => new double[] { 10, 8, 6, 5, 4, 3, 2, 1 },
                 >= 1991 => new double[] { 10, 6, 4, 3, 2, 1 },
-                _ => new double[] { 9, 6, 4, 3, 2, 1 },
+                >= 1961 or null => new double[] { 9, 6, 4, 3, 2, 1 },
+                1960 => new double[] { 8, 6, 4, 3, 2, 1 },
+                _ => new double[] { 8, 6, 4, 3, 2 },
             };
+        // Winner, then 35 for second down to 1 from 36th on. A win has been worth 55 since 2026.
         if (string.Equals(category, "NASCAR", StringComparison.OrdinalIgnoreCase))
-            return new double[] { 40 }.Concat(Enumerable.Range(0, 39).Select(i => 35.0 - i)).Where(p => p > 0).ToArray();
+            return new double[] { year >= 2026 ? 55 : 40 }.Concat(Enumerable.Range(0, 42).Select(i => Math.Max(1, 35.0 - i))).ToArray();
         return new double[] { 25, 18, 15, 12, 10, 8, 6, 4, 2, 1 };
     }
 
@@ -102,7 +110,8 @@ public static class Seasons
             else if (i < join) { state = RoundState.Real; order = RealOrder(r); }
             else if (!nextGiven) { state = RoundState.Next; nextGiven = true; }
             else state = RoundState.Upcoming;
-            var pos = order?.IndexOf(s.Driver) is >= 0 and var p ? p + 1 : (int?)null;
+            var pos = state == RoundState.Real ? r.Entries.Where(e => e.Driver == s.Driver && e.Position is > 0).Min(e => e.Position)
+                : order?.IndexOf(s.Driver) is >= 0 and var p ? p + 1 : (int?)null;
             list.Add(new SeasonRound(i + 1, r, state, order?.FirstOrDefault(), pos));
         }
         return list;
@@ -121,16 +130,19 @@ public static class Seasons
             foreach (var e in round.Roster.Entries) teams.TryAdd(e.Driver, e.Team);
             var order = round.State switch
             {
-                RoundState.Raced => s.Results[round.Roster.Id],
-                RoundState.Real => RealOrder(round.Roster),
+                RoundState.Raced => s.Results[round.Roster.Id].Select((driver, i) => (Driver: driver, Position: i + 1)),
+                // By the real position: drivers who shared a car (F1 in the 1950s) have the same one.
+                RoundState.Real => round.Roster.Entries.Where(e => e.Position is > 0).GroupBy(e => e.Driver).Select(g => (Driver: g.Key, Position: g.Min(e => e.Position)!.Value)),
                 _ => null,
             };
             if (order == null) continue;
-            for (var i = 0; i < order.Count; i++)
-            {
-                points[order[i]] = points.GetValueOrDefault(order[i]) + (i < pts.Length ? pts[i] : 0);
-                if (i == 0) wins[order[i]] = wins.GetValueOrDefault(order[i]) + 1;
-            }
+            foreach (var place in order.GroupBy(o => o.Position))
+                foreach (var (driver, position) in place)
+                {
+                    // ...and shared its points.
+                    points[driver] = points.GetValueOrDefault(driver) + (position <= pts.Length ? pts[position - 1] / place.Count() : 0);
+                    if (position == 1) wins[driver] = wins.GetValueOrDefault(driver) + 1;
+                }
         }
         return points.OrderByDescending(kv => kv.Value).ThenByDescending(kv => wins.GetValueOrDefault(kv.Key))
             .Select((kv, i) => new Standing(i + 1, kv.Key, teams.GetValueOrDefault(kv.Key), kv.Value, wins.GetValueOrDefault(kv.Key),
