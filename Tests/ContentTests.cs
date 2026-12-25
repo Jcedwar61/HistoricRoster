@@ -49,6 +49,22 @@ public class ContentTests
     }
 
     [Fact]
+    public void FolderWithOnlyLiveries_GetsTheCar_AndKeepsThem()
+    {
+        using var t = new TestFolder();
+        t.Write(Path.Combine("assettocorsa", "content", "cars", "lotus_49", "skins", "mine", "ui_skin.json"), "mine");
+        var r = ArchiveInstaller.Install(t.Zip("l.zip", ("lotus_49/ui/ui_car.json", Ui), ("lotus_49/data.acd", "d"),
+            ("lotus_49/skins/hill/ui_skin.json", "{}")), new[] { t.Content }, false);
+        Assert.Null(r.Error);
+        Assert.Equal("lotus_49", Assert.Single(r.Cars));
+        var car = Path.Combine(t.Content, "cars", "lotus_49");
+        Assert.True(File.Exists(Path.Combine(car, "data.acd")));
+        Assert.True(File.Exists(Path.Combine(car, "skins", "hill", "ui_skin.json")));
+        Assert.Equal("mine", File.ReadAllText(Path.Combine(car, "skins", "mine", "ui_skin.json")));
+        Assert.Empty(Directory.EnumerateDirectories(t.Content, "*.hr-*", SearchOption.AllDirectories));
+    }
+
+    [Fact]
     public void Overwrite_ReplacesTheWholeCar()
     {
         using var t = new TestFolder();
@@ -98,6 +114,90 @@ public class ContentTests
         Assert.NotEqual("my_lotus", cars[1].Model);
         Assert.True(CarChoices.Clear(ws, roster, e));
         Assert.Null(CarChoices.Get(ws, roster, e));
+    }
+
+    private static Roster Race(string category, int? year, params RosterEntry[] entries)
+        => new() { Id = $"{category}-{year}", Name = "X", Category = category, Year = year, Entries = entries.ToList() };
+
+    private static ResolvedCar First(TestFolder t, Roster r) => new Workspace(t.Content, t.Rosters).CreateResolver().Resolve(r).Cars[0];
+
+    [Fact]
+    public void YourPick_IsUsedInEverySeriesOfThatSeason()
+    {
+        using var t = new TestFolder();
+        t.AddCar("auto_m4", "BMW M4 GT3 EVO", "a");
+        t.AddCar("my_m4", "Some BMW", "a");
+        t.AddCar("other_m4", "Another BMW", "a");
+        AppData.Save(Path.Combine(t.Rosters, "content_catalog.json"), new ContentCatalog { Cars = new() { new CarRule { Car = "BMW M4 GT3", Model = "auto_m4" } } });
+        var ws = new Workspace(t.Content, t.Rosters);
+        RosterEntry M4(string cls, string name = "BMW M4 GT3 EVO") => new() { Driver = "A", Car = name, Class = cls };
+        var spa = Race("GT3", 2026, M4("P", "BMW M4 GT3 Evo"));
+        var daytona = Race("Hypercar", 2026, M4("GTDPRO"));
+        CarChoices.Set(ws, spa, spa.Entries[0], "my_m4");
+        Assert.Equal(("my_m4", "choice"), (First(t, daytona).Model, First(t, daytona).Match));
+        Assert.Equal("my_m4", CarChoices.Get(ws, daytona, daytona.Entries[0]));
+        Assert.Equal("auto_m4", First(t, Race("GT3", 2025, M4("P"))).Model); // another season
+        // Changed, and cleared, from the other race.
+        CarChoices.Set(ws, daytona, daytona.Entries[0], "other_m4");
+        Assert.Equal("other_m4", First(t, spa).Model);
+        Assert.True(CarChoices.Clear(ws, daytona, daytona.Entries[0]));
+        Assert.Equal("auto_m4", First(t, spa).Model);
+    }
+
+    [Fact]
+    public void YourPicks_FromOlderVersions_TheOneOfThisSeriesWins()
+    {
+        using var t = new TestFolder();
+        t.AddCar("a", "A", "s"); t.AddCar("b", "B", "s");
+        CarRule Old(string category, string model) => new() { Category = category, YearFrom = 2026, YearTo = 2026, Car = "Ford Mustang GT3 Evo", Model = model };
+        AppData.Save(Path.Combine(t.Rosters, TrackChoices.FileName), new ContentCatalog { Cars = new() { Old("Hypercar", "a"), Old("GT3", "b") } });
+        var e = new RosterEntry { Driver = "A", Car = "Ford Mustang GT3 Evo" };
+        Assert.Equal("b", First(t, Race("GT3", 2026, e)).Model);
+        Assert.Equal("a", First(t, Race("Hypercar", 2026, e)).Model);
+        Assert.Equal("b", CarChoices.Get(new Workspace(t.Content, t.Rosters), Race("GT3", 2026, e), e));
+    }
+
+    [Fact]
+    public void YourPick_WinsOverTheCarTheRaceNames_WithItsOwnLivery()
+    {
+        using var t = new TestFolder();
+        t.AddCar("named", "Named", "red"); t.AddCar("mine", "Mine", "blue");
+        var ws = new Workspace(t.Content, t.Rosters);
+        var race = Race("GT3", 2024, new RosterEntry { Driver = "A", Car = "BMW M4 GT3", Model = "named", Skin = "red" });
+        Assert.Equal(("named", "red"), (First(t, race).Model, First(t, race).Skin));
+        CarChoices.Set(ws, race, race.Entries[0], "mine");
+        Assert.Equal("mine", First(t, race).Model);
+        Assert.NotEqual("red", First(t, race).Skin);
+        Directory.Delete(Path.Combine(t.Content, "cars", "mine"), true); // no longer installed: back to the race's
+        Assert.Equal("named", First(t, race).Model);
+    }
+
+    [Fact]
+    public void YourPick_ForAMakeOrTeam_StaysInItsSeries_AndItsSeason()
+    {
+        using var t = new TestFolder();
+        t.AddCar("indy", "Indy", "a");
+        var ws = new Workspace(t.Content, t.Rosters);
+        var indy = Race("IndyCar", 2011, new RosterEntry { Driver = "A", Car = "Dallara" });
+        CarChoices.Set(ws, indy, indy.Entries[0], "indy");
+        Assert.Equal("indy", First(t, indy).Model);
+        Assert.Null(First(t, Race("LMP1", 2011, new RosterEntry { Driver = "A", Car = "Dallara" })).Model);
+        var noYear = Race("F1", null, new RosterEntry { Driver = "A", Team = "Ferrari" });
+        CarChoices.Set(ws, noYear, noYear.Entries[0], "indy");
+        Assert.Equal("indy", First(t, noYear).Model);
+        Assert.Null(First(t, Race("F1", 1990, new RosterEntry { Driver = "A", Team = "Ferrari" })).Model);
+    }
+
+    [Fact]
+    public void FolderWithoutACar_IsntInstalled()
+    {
+        using var t = new TestFolder();
+        t.Write("assettocorsa/content/cars/deep/deep/data.acd"); // unpacked one folder too deep
+        t.Write("assettocorsa/content/cars/server_only/data/car.ini");
+        Assert.False(ContentLibrary.HasCar(t.Content, "deep"));
+        Assert.False(ContentLibrary.HasCar(t.Content, "nothing"));
+        Assert.True(ContentLibrary.HasCar(t.Content, "server_only"));
+        Assert.False(First(t, Race("GT3", 2024, new RosterEntry { Driver = "A", Model = "deep" })).Installed);
     }
 
     [Fact]

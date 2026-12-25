@@ -7,9 +7,17 @@ public static class AppData
 {
     /// <summary>Shared code (compiled into this assembly) caches the real race-day weather under %APPDATA%.</summary>
     [System.Runtime.CompilerServices.ModuleInitializer]
-    internal static void Init() => RealConditions.CachePath ??= PathOf("conditions.json");
+    internal static void Init()
+    {
+        RealConditions.CachePath ??= PathOf("conditions.json");
+        if (TestFolder != null) TrackLinks.Enabled = false;
+    }
 
-    public static string Folder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "HistoricRoster");
+    /// <summary>HISTORICROSTER_DATA: another folder for settings, seasons and results (and for what's written
+    /// for Content Manager and SimCast), for testing. Nothing is linked then.</summary>
+    internal static string? TestFolder => Environment.GetEnvironmentVariable("HISTORICROSTER_DATA") is { Length: > 0 } test ? test : null;
+
+    public static string Folder => TestFolder ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "HistoricRoster");
     public static string PathOf(params string[] parts) => Path.Combine(new[] { Folder }.Concat(parts).ToArray());
 
     public static T? Load<T>(string path) where T : class
@@ -185,19 +193,19 @@ public static class RaceOutReader
             byName.TryGetValue(driver, out var e);
             rows.Add(new ResultRow(driver, e?.Team, e?.Position, e?.GridPosition, yourPos.TryGetValue(car, out var p) ? p : null, isPlayer));
         }
-        rows = WithClasses(rows, byName);
+        rows = WithClasses(rows, byName, roster);
         rows = rows.OrderBy(r => r.YourRacePosition ?? int.MaxValue).ThenBy(r => r.RealPosition ?? int.MaxValue).ToList();
         return new RaceComparison(race, stamp, rows);
     }
 
     /// <summary>In a multi-class race: each row's class, and its real and your-race positions within the class.</summary>
-    private static List<ResultRow> WithClasses(List<ResultRow> rows, Dictionary<string, RosterEntry> byName)
+    private static List<ResultRow> WithClasses(List<ResultRow> rows, Dictionary<string, RosterEntry> byName, Roster roster)
     {
         var entries = rows.Select(r => byName.GetValueOrDefault(r.Driver)).ToList();
         if (!RaceClasses.IsMultiClass(entries.OfType<RosterEntry>())) return rows;
         // Rows without a roster entry (none in practice) get a stand-in entry so they still take part.
         var keyed = rows.Select((r, i) => (Row: r, Entry: entries[i] ?? new RosterEntry { Driver = r.Driver })).ToList();
-        var real = RaceClasses.Positions(keyed.Select(k => k.Entry), e => e.Position);
+        var real = RaceClasses.Positions(roster.Entries, e => e.Position); // of the whole real field, also the cars left out
         var yourPos = new Dictionary<RosterEntry, int?>(ReferenceEqualityComparer.Instance);
         foreach (var k in keyed) yourPos[k.Entry] = k.Row.YourRacePosition;
         var yours = RaceClasses.Positions(keyed.Select(k => k.Entry), e => yourPos[e]);

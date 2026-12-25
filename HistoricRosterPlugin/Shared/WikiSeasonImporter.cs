@@ -156,7 +156,8 @@ public class WikiSeasonImporter
         var about = Plain(box ?? lead);
         if (!series.SeriesWords.Any(w => Regex.IsMatch(about, $@"\b{Regex.Escape(w)}s?\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))) return none;
 
-        var races = parsedRaces ?? WikipediaImporter.ParseRaces(html, null).Where(r => r.Count(e => e.Position != null) >= 3).ToList();
+        // (Only IndyCar's articles have qualifying in a results table; a Supercars race can really have ended after 4 laps.)
+        var races = parsedRaces ?? WikipediaImporter.WithoutQualifying(WikipediaImporter.ParseRaces(html, null), series.Key is "indycar" or "cart" ? 0.1 : 0).Where(r => r.Count(e => e.Position != null) >= 3).ToList();
         if (races.Count == 0) return none;
         var track = box != null ? Track(box) : null;
         if (track == null && CircuitLink(lead) is { } leadCircuit) track = new RosterTrack { Name = leadCircuit, Key = leadCircuit.ToLowerInvariant() };
@@ -206,7 +207,7 @@ public class WikiSeasonImporter
     }
 
     /// <summary>The article's info box (up to its own end, nested tables included).</summary>
-    private static string? Infobox(string html)
+    internal static string? Infobox(string html)
     {
         var start = Regex.Match(html, "<table[^>]*class=\"[^\"]*infobox[^\"]*\"[^>]*>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         if (!start.Success) return null;

@@ -211,7 +211,7 @@ public sealed class AiTests : IDisposable
         t.Write("dl/Gemini_Generated_Image_empty.png", "");
         Assert.Null(GeminiImages.FindDownload(dir, before));
         var file = t.Write("dl/Gemini_Generated_Image_new.png");
-        Assert.Equal(file, GeminiImages.FindDownload(dir, before));
+        Assert.Equal(Path.GetFullPath(file), GeminiImages.FindDownload(dir, before));
     }
 
     [Fact]

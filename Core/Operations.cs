@@ -391,9 +391,13 @@ public static class DatabaseBuilder
             {
                 if (r.UsualLocalTime == null && ev.UsualStart?.Invoke(r.Year!.Value) is { } usual) { r.UsualLocalTime = usual; fixedCount++; }
                 if (r.Track != null && r.Track.Latitude == null && ev.Position is { } p) { r.Track.Latitude = p.Lat; r.Track.Longitude = p.Lon; }
-                if ((r.Date?.Length ?? 0) >= 10 || skip.Contains("date:" + r.Id) || r.Source?.Contains("/wiki/") != true) continue;
-                wikiDays.Add((r, Uri.UnescapeDataString(r.Source[(r.Source.LastIndexOf("/wiki/", StringComparison.Ordinal) + 6)..]).Replace('_', ' '), ev.RaceDay));
+                if ((r.Date?.Length ?? 0) >= 10 || skip.Contains("date2:" + r.Id) || r.Source?.Contains("/wiki/") != true) continue;
+                wikiDays.Add((r, Title(r), ev.RaceDay));
             }
+        // Championship races whose article had no readable date.
+        foreach (var r in db.Rosters.Where(r => r.Year is { } && (r.Date?.Length ?? 0) < 10 && r.Source?.Contains("/wiki/") == true))
+            if (!skip.Contains("date2:" + r.Id) && !wikiDays.Any(x => ReferenceEquals(x.Roster, r))) wikiDays.Add((r, Title(r), null));
+        static string Title(Roster r) => Uri.UnescapeDataString(r.Source![(r.Source!.LastIndexOf("/wiki/", StringComparison.Ordinal) + 6)..]).Replace('_', ' ');
         if (wikiDays.Count > 0)
         {
             try
@@ -401,7 +405,7 @@ public static class DatabaseBuilder
                 var days = await WikipediaImporter.InfoboxDatesAsync(wikiDays.Select(x => (x.Title, x.Roster.Year!.Value, x.RaceDay)).ToList(), ct);
                 foreach (var (r, title, _) in wikiDays)
                     if (days.TryGetValue(title, out var day)) { r.Date = day; fixedCount++; }
-                    else skip.Add("date:" + r.Id);
+                    else skip.Add("date2:" + r.Id);
                 log.Report($"Wikipedia race days: {days.Count} of {wikiDays.Count} found.");
             }
             catch (OperationCanceledException) { throw; }
@@ -419,8 +423,8 @@ public static class LibraryScanner
     public const string CatalogFile = "content_catalog.installed.json";
 
     /// <summary>Bumped when the matching logic changes, so the next start re-scans even if no folder changed.</summary>
-    private const int ScanVersion = 6; // 3: Ram trucks matched as "RAM"; 4: trucks and Cup cars kept apart; 5: IMSA, IndyCar, DTM, GT4, TCR, Group C;
-                                       // 6: more F1 teams, F1 chassis codes over seasons, folder words, a season earlier, GT1/GT2 kept apart
+    private const int ScanVersion = 7; // 3: Ram trucks matched as "RAM"; 4: trucks and Cup cars kept apart; 5: IMSA, IndyCar, DTM, GT4, TCR, Group C;
+                                       // 6: more F1 teams, F1 chassis codes over seasons, folder words, a season earlier, GT1/GT2 kept apart; 7: "DTM" in a car's name isn't the car
     private const string StampFile = "_library_scan.json";
 
     private record ScanStamp(string ContentFolder, DateTime CarsUtc, DateTime TracksUtc, int Cars, int Tracks, DateTime RacesUtc, int Version);

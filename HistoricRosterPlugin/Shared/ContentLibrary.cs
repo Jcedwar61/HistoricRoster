@@ -42,6 +42,29 @@ public class ContentLibrary
     /// <summary>The installed car in this folder, or null.</summary>
     public CarInfo? Car(string folder) => _carsByFolder.GetValueOrDefault(folder);
 
+    /// <summary>
+    /// The car is installed: its folder is there and has a car in it. An empty one (left by a failed install or a
+    /// removed mod) isn't. Servers often have only the physics.
+    /// </summary>
+    public static bool HasCar(string contentFolder, string folder)
+    {
+        var dir = Path.Combine(contentFolder, "cars", folder);
+        try
+        {
+            return File.Exists(Path.Combine(dir, "data.acd")) || File.Exists(Path.Combine(dir, "ui", "ui_car.json"))
+                   || Directory.Exists(dir) && (Directory.Exists(Path.Combine(dir, "data")) || Directory.EnumerateFiles(dir, "*.kn5").Any());
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+    }
+
+    /// <summary>The track (and its layout) is installed: the folder is there and isn't an empty leftover.</summary>
+    public static bool HasTrack(string contentFolder, string folder, string? layout)
+    {
+        var dir = Path.Combine(contentFolder, "tracks", folder, layout ?? "");
+        try { return Directory.Exists(dir) && Directory.EnumerateFileSystemEntries(dir).Any(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+    }
+
     // ------------------------------------------------------------------ loading
 
     private static readonly object CacheLock = new();
@@ -81,6 +104,7 @@ public class ContentLibrary
         foreach (var dir in Directory.EnumerateDirectories(carsDir))
         {
             var folder = Path.GetFileName(dir);
+            if (!HasCar(contentFolder, folder)) continue; // empty, or only liveries: nothing to race with
             var ui = ReadUi(Path.Combine(dir, "ui", "ui_car.json"));
             var name = Str(ui, "name") ?? folder;
             var brand = Str(ui, "brand");

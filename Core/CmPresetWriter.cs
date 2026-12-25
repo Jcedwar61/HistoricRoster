@@ -17,6 +17,7 @@ public static class CmPresetWriter
     /// <summary>Content Manager's presets folder (%LOCALAPPDATA%\AcTools Content Manager\Presets), or null if CM isn't set up here.</summary>
     public static string? PresetsFolder()
     {
+        if (AppData.TestFolder is { } test) return Path.Combine(test, "Content Manager", "Presets");
         var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AcTools Content Manager");
         return Directory.Exists(root) ? Path.Combine(root, "Presets") : null;
     }
@@ -26,7 +27,9 @@ public static class CmPresetWriter
     /// <summary>Writes both presets under Presets\Quick Drive\Historic Roster and Presets\Race Grids\Historic Roster.</summary>
     public static Result Write(RaceSetup setup, string presetsFolder, string name)
     {
-        var file = SafeFileName(name) + ".cmpreset";
+        // (Several races of a season can have one name: 2019 has three "Alsco 300"s.)
+        var day = setup.Roster.Date is { Length: >= 10 } d && !name.Contains(d[..10]) ? $" ({d[..10]})" : "";
+        var file = SafeFileName(name + day) + ".cmpreset";
         var grid = GridJson(setup);
 
         var gridPath = Path.Combine(presetsFolder, "Race Grids", SubFolder, file);

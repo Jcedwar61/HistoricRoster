@@ -11,7 +11,7 @@ public static class CarNames
         "acf", "hy", "gt", "gt1", "gt2", "gt3", "gt4", "gte", "gtd", "lmp", "lmp1", "lmp2", "lmp3", "lmh", "lmdh", "hypercar",
         "supercars", "supercar", "v8", "atcc", "vasc", "imsa", "wec", "elms", "race", "racing", "version", "spec", "edition",
         "mod", "by", "the", "team", "series", "car", "cars", "pack", "and", "de", "of", "championship", "season",
-        "lmgt3", "realspec", "bop", "tcr",
+        "lmgt3", "realspec", "bop", "tcr", "dtm",
     };
 
     /// <summary>
@@ -280,7 +280,9 @@ public static class TrackMatcher
         if (roadCourse) b += Regex.IsMatch(l, @"road|roval|\brc\b|sports ?car|24 ?h|rolex|\bgp\b|\bf1\b") ? 5 : -3;
         else if (categories.Contains("NASCAR"))
             b += Regex.IsMatch(l, @"road|roval|course|\bgp\b|\bf1\b") ? -3 : Regex.IsMatch(l, @"oval|nascar|speedway|brickyard") ? 3 : 0;
-        if (categories.Contains("F1")) b += Regex.IsMatch(l, @"\bgp\b|grand ?prix|\bf1\b|\bfull\b") ? 3 : 0;
+        if (categories.Contains("F1") && !roadCourse && realText.Contains("speedway")) // the Indianapolis 500 of 1950 to 1960
+            b += Regex.IsMatch(l, @"road|course|\bgp\b|grand ?prix|\bf1\b") ? -3 : Regex.IsMatch(l, @"oval|indy ?500|speedway|brickyard") ? 3 : 0;
+        else if (categories.Contains("F1")) b += Regex.IsMatch(l, @"\bgp\b|grand ?prix|\bf1\b|\bfull\b") ? 3 : 0;
         if (categories.Any(c => c is "LMP1" or "Hypercar" or "GT1" or "GT3" or "GTE" or "Group C" or "GT4" or "Sportscar"))
             b += Regex.IsMatch(l, @"endurance|24 ?h|\bwec\b|\bfull\b|\bgp\b") ? 3 : 0;
         if (Regex.IsMatch(l, @"drift|drag|rally|kart|reverse|\bpit\b|parking|touge|national|club|short|sprint|demo")) b -= 4;

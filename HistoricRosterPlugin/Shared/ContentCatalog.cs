@@ -79,6 +79,17 @@ public class CarRule
     /// <summary>Team and Car must be the entry's whole team or car name ("Lotus 49" isn't "Lotus 49B").</summary>
     public bool Exact { get; set; }
 
+    /// <summary>
+    /// A car you picked yourself (<see cref="ContentResolver.ChoicesFileName"/>). It's for that real car in that season,
+    /// whatever series the race is filed under: a "BMW M4 GT3 Evo" at Spa is the one at Daytona. A name that's only a
+    /// make ("Dallara") can be different cars, so there, and for a team, the series has to be the same.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool Picked { get; set; }
+
+    /// <summary>A car's name says which car it is, not only its make: "BMW M3", not "Dallara".</summary>
+    public static bool NamesOneCar(string? car) => car != null && Words(car).Count >= 2;
+
     /// <summary>AC car folder. Null = no AC car known yet (only the download search is offered).</summary>
     public string? Model { get; set; }
     public string? Skin { get; set; }
@@ -104,11 +115,13 @@ public class CarRule
     /// <param name="words">The entry's words, made when a rule first needs them: pass the same variable for each rule.</param>
     public bool Matches(string? category, int? year, RosterEntry entry, ref HashSet<string>? words)
     {
-        if (Category != null && !string.Equals(Category, category, StringComparison.OrdinalIgnoreCase)
-            && !Contains(entry.Class, Category)) return false;
+        if (Picked ? !NamesOneCar(Car) && !string.Equals(Category, category, StringComparison.OrdinalIgnoreCase)
+                   : Category != null && !string.Equals(Category, category, StringComparison.OrdinalIgnoreCase)
+                     && !Contains(entry.Class, Category)) return false;
+        if (Picked && Car == null && Team == null && Driver == null) return false; // names nothing: not for every car
         if (!MatchesYear(year)) return false;
-        if (Team != null && !(Exact ? Equal(entry.Team, Team) : EitherContains(entry.Team, Team))) return false;
-        if (Car != null && !(Exact ? Equal(entry.Car, Car) : EitherContains(entry.Car, Car))) return false;
+        if (Team != null && !(Exact ? Equal(entry.Team, Team) : EitherContains(Chassis(category, entry.Team), Team))) return false;
+        if (Car != null && !(Exact ? SameCar(entry.Car, Car) : EitherContains(entry.Car, Car))) return false;
         if (Class != null && !Contains(entry.Class, Class)) return false;
         if (Driver != null && !TextFold.Contains(entry.Driver, Driver)) return false;
         if (Exclude != null && Exclude.Any(x => TextFold.Contains(entry.Car, x))) return false;
@@ -121,8 +134,13 @@ public class CarRule
         return true;
     }
 
+    /// <summary>"Lotus-BRM" is a Lotus with a BRM engine: an F1 rule for BRM isn't for it.</summary>
+    private string? Chassis(string? category, string? team)
+        => category == "F1" && team != null && !Team!.Contains('-') && team.IndexOf('-') is > 0 and var i ? team[..i] : team;
+
     public bool MatchesYear(int? year)
-        => (YearFrom == null || year >= YearFrom) && (YearTo == null || year <= YearTo);
+        => Picked ? year == YearFrom // also when neither has a year: such a pick isn't for every season
+           : (YearFrom == null || year >= YearFrom) && (YearTo == null || year <= YearTo);
 
     /// <summary>The rule's circuits include this race's circuit (always true without <see cref="Tracks"/>).</summary>
     public bool MatchesTrack(RosterTrack? track)
@@ -147,12 +165,42 @@ public class CarRule
     private static bool Contains(string? haystack, string needle)
         => haystack != null && haystack.Contains(needle, StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>One car, spelled the same or with other punctuation: "Mercedes-AMG GT3" is "Mercedes AMG GT3", "Lotus 49B" isn't "Lotus 49".</summary>
+    public static bool SameCar(string? a, string? b)
+        => TextFold.Fold(a?.Trim()) == TextFold.Fold(b?.Trim()) || Words(a) is { Count: > 1 } w && w.SetEquals(Words(b));
+
     private static bool Equal(string? value, string ruleValue) => TextFold.Fold(value?.Trim()) == TextFold.Fold(ruleValue.Trim());
 
     /// <summary>Either string contains the other, ignoring case and accents ("Huracán" = "Huracan").</summary>
     private static bool EitherContains(string? value, string ruleValue)
         => value != null && (TextFold.Contains(value, ruleValue)
                              || (value.Trim().Length >= 3 && TextFold.Contains(ruleValue, value.Trim())));
+}
+
+/// <summary>Makes in car names, to tell that a "Reynard 02I" isn't a "Lola B02/00".</summary>
+public static class CarMakes
+{
+    private static readonly HashSet<string> Makes = ("reynard lola dallara march panoz swift penske eagle lotus ferrari porsche audi bmw mercedes toyota honda acura ford chevrolet corvette "
+        + "nissan mclaren lamborghini aston peugeot cadillac oreca ligier ginetta riley mazda dodge pontiac jaguar bentley maserati alpine renault williams brabham cooper brm matra tyrrell benetton "
+        + "jordan sauber minardi arrows hyundai volkswagen subaru lexus holden volvo opel alfa").Split(' ').ToHashSet();
+
+    /// <summary>One car under two names: the Sauber-Mercedes C9, Honda's NSX sold as an Acura, Renault's Lotus and Alpine ...</summary>
+    private static readonly (string, string)[] Same = { ("sauber", "mercedes"), ("sauber", "alfa"), ("honda", "acura"), ("renault", "alpine"), ("renault", "lotus"), ("chevrolet", "corvette") };
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, HashSet<string>> Known = new();
+
+    private static HashSet<string> Of(string? car)
+        => Known.GetOrAdd(car ?? "", c => TextFold.Fold(c).Split(new[] { ' ', '_', '-', '/', '(', ')', '.' }, StringSplitOptions.RemoveEmptyEntries).Where(Makes.Contains).ToHashSet());
+
+    public static bool Share(string? a, string? b) => Of(a).Overlaps(Of(b));
+
+    /// <summary>Both names have a make in them, and not one in common.</summary>
+    public static bool Differ(string? a, string? b)
+    {
+        var (x, y) = (Of(a), Of(b));
+        return x.Count > 0 && y.Count > 0 && !x.Overlaps(y)
+               && !Same.Any(s => x.Contains(s.Item1) && y.Contains(s.Item2) || x.Contains(s.Item2) && y.Contains(s.Item1));
+    }
 }
 
 public class TrackRule
@@ -176,12 +224,21 @@ public class TrackRule
     public string? Search { get; set; }
     public string? Note { get; set; }
 
+    /// <summary>A track you picked yourself: whole words of the circuit's own name or id only, never its town.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool Picked { get; set; }
+
+    private static bool HasWords(string? text, string words)
+        => System.Text.RegularExpressions.Regex.IsMatch(TextFold.Fold(text), $@"(?<![a-z0-9]){System.Text.RegularExpressions.Regex.Escape(TextFold.Fold(words))}(?![a-z0-9])");
+
     public bool Matches(RosterTrack track, int? year, string? category = null)
     {
         if (Category != null && !string.Equals(Category, category, StringComparison.OrdinalIgnoreCase)) return false;
         if (YearFrom != null && (year == null || year < YearFrom)) return false;
         if (YearTo != null && (year == null || year > YearTo)) return false;
-        if (Exclude != null && Exclude.Any(x => TextFold.Contains(track.Name, x) || TextFold.Contains(track.Key, x))) return false;
+        if (Exclude != null && Exclude.Any(x => !(Category == "F1" && x == "road course") // Indianapolis, which championships give without it
+                                            && (TextFold.Contains(track.Name, x) || TextFold.Contains(track.Key, x)))) return false;
+        if (Picked) return Match.Any(m => HasWords(track.Key, m) || HasWords(track.Name, m));
         // Accents ignored: "nurburgring" matches "Nürburgring".
         return Match.Any(m => TextFold.Contains(track.Key, m) || TextFold.Contains(track.Name, m) || TextFold.Contains(track.Locality, m));
     }

@@ -185,11 +185,12 @@ public class CarPickerWindow : Window
         WindowStartupLocation = WindowStartupLocation.CenterOwner; ShowInTaskbar = false;
         SetResourceReference(BackgroundProperty, "Bg");
 
-        // Every folder in content\cars, also ones the scan couldn't read (no or broken ui_car.json).
+        // Every car in content\cars, also ones the scan couldn't read (no or broken ui_car.json). Not a folder without a
+        // car in it (a mod unpacked one folder too deep): Assetto Corsa can't load that.
         var known = library.Cars.ToDictionary(c => c.Folder, StringComparer.OrdinalIgnoreCase);
         var carsDir = System.IO.Path.Combine(contentFolder, "cars");
         var folders = System.IO.Directory.Exists(carsDir)
-            ? System.IO.Directory.GetDirectories(carsDir).Select(System.IO.Path.GetFileName).Cast<string>()
+            ? System.IO.Directory.GetDirectories(carsDir).Select(System.IO.Path.GetFileName).Cast<string>().Where(f => ContentLibrary.HasCar(contentFolder, f))
             : known.Keys;
         var all = folders.Select(f => known.TryGetValue(f, out var c)
                 ? new Choice(f, $"{c.Name}   ·   {f}{(c.Year != null ? "   ·   " + c.Year : "")}{(c.Category != null ? "   ·   " + c.Category : "")}")

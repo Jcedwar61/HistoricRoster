@@ -140,7 +140,7 @@
                                     </StackPanel>
                                     <!-- status pill, tinted with its own colour -->
                                     <Grid Grid.Column="1" VerticalAlignment="Center" Margin="8,0,0,0">
-                                        <Border CornerRadius="9" Background="{Binding ReadyBrush}" Opacity="0.12"/>
+                                        <Border CornerRadius="9" Background="{Binding ReadyBrush}" Opacity="0.16"/>
                                         <TextBlock Text="{Binding ReadyText}" Foreground="{Binding ReadyBrush}" FontSize="10.5"
                                                    FontWeight="Bold" Margin="8,2"/>
                                     </Grid>
@@ -369,7 +369,7 @@
                         </Grid>
 
                         <!-- Missing content -->
-                        <Border x:Name="MissingCard" Style="{StaticResource CardBorder}" Background="#FFFCFB" BorderBrush="#F3CFCB" Visibility="Collapsed">
+                        <Border x:Name="MissingCard" Style="{StaticResource CardBorder}" Background="{StaticResource BadSoft}" BorderBrush="{StaticResource BadLine}" Visibility="Collapsed">
                             <StackPanel>
                                 <DockPanel Margin="0,0,0,8">
                                     <Button x:Name="AiMatchButton" Content="Find mine with AI" DockPanel.Dock="Right" Style="{StaticResource SmallButton}"
@@ -416,7 +416,7 @@
                         <Border Style="{StaticResource CardBorder}">
                             <StackPanel>
                                 <TextBlock x:Name="GridTitle" Style="{StaticResource CardTitle}"/>
-                                <Border x:Name="LiveryBar" Background="{StaticResource WarnSoft}" BorderBrush="#F0DDB4" BorderThickness="1" CornerRadius="10"
+                                <Border x:Name="LiveryBar" Background="{StaticResource WarnSoft}" BorderBrush="{StaticResource WarnLine}" BorderThickness="1" CornerRadius="10"
                                         Padding="12,8" Margin="0,0,0,10" Visibility="Collapsed">
                                     <DockPanel>
                                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">

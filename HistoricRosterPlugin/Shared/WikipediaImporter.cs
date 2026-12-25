@@ -127,10 +127,10 @@ public class WikipediaImporter
     /// </summary>
     public static string? InfoboxDate(string html, int year, DayOfWeek? raceDay = null)
     {
-        var box = Regex.Match(html, "<table[^>]*class=\"[^\"]*infobox[^\"]*\".*?</table>", RegexOptions.Singleline | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-        if (box.Success)
+        // (Nested tables included: up to the first </table> the info box can end before its Date row.)
+        if (WikiSeasonImporter.Infobox(html) is { } box)
         {
-            var row = Regex.Match(box.Value, @"<th[^>]*>\s*(?:<[^>]+>\s*)*Date\s*(?:<[^>]+>\s*)*</th>\s*<td[^>]*>(.*?)</td>", RegexOptions.Singleline | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            var row = Regex.Match(box, @"<th[^>]*>\s*(?:<[^>]+>\s*)*Date\s*(?:<[^>]+>\s*)*</th>\s*<td[^>]*>(.*?)</td>", RegexOptions.Singleline | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
             if (row.Success && DateFromText(Regex.Replace(row.Groups[1].Value, "<[^>]+>", " "), year, raceDay) is { } d) return d;
         }
         var lead = Regex.Match(html, @"<p>(?:(?!</p>).)*?<b>.*?</p>", RegexOptions.Singleline);
@@ -266,7 +266,15 @@ public class WikipediaImporter
 
     /// <summary>Finds the classification table(s) in an article and turns them into roster entries.</summary>
     public static List<RosterEntry> ParseResults(string html, int? nascarYear)
-        => ParseRaces(html, nascarYear).SelectMany(r => r).ToList();
+        => WithoutQualifying(ParseRaces(html, nascarYear), nascarYear != null ? 0.5 : 0.3).SelectMany(r => r).ToList();
+
+    /// <summary>Without the tables of qualifying (4 laps at Indianapolis) and qualifying races (the Daytona Duels).</summary>
+    public static List<List<RosterEntry>> WithoutQualifying(List<List<RosterEntry>> races, double share)
+    {
+        static int Laps(List<RosterEntry> r) => r.Max(e => e.Laps) ?? 0;
+        var longest = races.Count == 0 ? 0 : races.Max(Laps);
+        return races.Where(r => Laps(r) >= longest * share).ToList();
+    }
 
     /// <summary>
     /// The classification table(s) per race: an article about a weekend with two races (DTM, Supercars, IndyCar
@@ -319,7 +327,7 @@ public class WikipediaImporter
                 var posText = Get(pos);
                 entries.Add(new RosterEntry
                 {
-                    Driver = driver,
+                    Driver = RosterDatabase.WithoutMarks(driver),
                     Team = NullIfEmpty(Get(team)),
                     Number = NullIfEmpty(Get(no).TrimStart('#')),
                     Class = NullIfEmpty(Get(cls)),

@@ -76,7 +76,7 @@ public static class ChampionshipImporter
         if (name.Length == 0 || name.Equals("player", StringComparison.OrdinalIgnoreCase)) return null;
         if (name.Contains(' ')) return Regex.Replace(name, "\\s+", " ");
         // Split glued initials/camel case: "FAlonso" -> "F Alonso", "JButton" -> "J Button".
-        var parts = Regex.Matches(name, "[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+").Select(m => m.Value).ToList();
+        var parts = Regex.Matches(name, @"\p{Lu}+(?=\p{Lu}\p{Ll})|\p{Lu}?\p{Ll}+|\p{Lu}+").Select(m => m.Value).ToList();
         var surname = parts.LastOrDefault(p => p.Length >= 3);
         return surname;
     }
@@ -155,6 +155,10 @@ public static class ChampionshipImporter
                 var key = DriverKey(s.Name);
                 if (key == null) continue; // the player's own seat
                 seats++;
+                // "MSchumacher" and "RSchumacher": by the initial, when the season has two of that name.
+                var same = seasonDrivers.Where(d => TextFold.Contains(d, key)).ToList();
+                if (same.Count > 1 && s.Name.Trim() is { Length: > 1 } glued && !glued.Contains(' ') && char.IsUpper(glued[0]) && char.IsUpper(glued[1])
+                    && same.Where(d => TextFold.Fold(d).StartsWith(TextFold.Fold(glued[..1]), StringComparison.Ordinal)).ToList() is { Count: 1 } one) key = one[0];
                 if (seasonDrivers.Any(d => TextFold.Contains(d, key))) found++;
                 else if (seasonRaces.Count > 0) notes.Add($"Driver '{s.Name}' isn't in the {year} results (rule kept; check the name).");
                 if (!seenCars.Add($"{year}|{TextFold.Fold(key)}|{s.Car.ToLowerInvariant()}")) continue;

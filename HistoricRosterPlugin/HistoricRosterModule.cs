@@ -12,6 +12,10 @@ public class HistoricRosterModule : AssettoServerModule<HistoricRosterConfigurat
         RosterLog.Info = m => Serilog.Log.Information("HistoricRoster: {Message}", m);
         RosterLog.Warn = m => Serilog.Log.Warning("HistoricRoster: {Message}", m);
 
+        // The server's .NET knows no IANA time zones; its NodaTime does.
+        RealConditions.ZoneOffset = (id, utc) => NodaTime.DateTimeZoneProviders.Tzdb.GetZoneOrNull(id)?
+            .GetUtcOffset(NodaTime.Instant.FromDateTimeUtc(utc)).Seconds;
+
         builder.RegisterType<RosterStore>().AsSelf().SingleInstance();
         builder.Register(c =>
         {
@@ -26,9 +30,10 @@ public class HistoricRosterModule : AssettoServerModule<HistoricRosterConfigurat
                 CatalogFolder = store.Folder,
                 CatalogFile = cfg.CatalogFile,
                 DownloadSearchUrl = cfg.DownloadSearchUrl,
-                KunosContentUrl = cfg.KunosContentUrl,
-                ExtraSearchUrls = cfg.ExtraDownloadSearchUrls,
-                FallbackSkin = cfg.FallbackSkin,
+                KunosContentUrl = string.IsNullOrWhiteSpace(cfg.KunosContentUrl) ? ResolverOptions.DefaultKunosContentUrl : cfg.KunosContentUrl,
+                // A key left blank in the config is null.
+                ExtraSearchUrls = (cfg.ExtraDownloadSearchUrls ?? new()).Where(x => !string.IsNullOrWhiteSpace(x.Value)).ToDictionary(x => x.Key, x => x.Value),
+                FallbackSkin = cfg.FallbackSkin ?? "",
             });
         }).AsSelf().SingleInstance();
         builder.RegisterType<RosterInstaller>().AsSelf().SingleInstance();

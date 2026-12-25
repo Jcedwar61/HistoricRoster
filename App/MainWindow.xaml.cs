@@ -901,9 +901,17 @@ public partial class MainWindow : Window
                     log.Report("No real team colours (AI: " + ex.Message + "); using distinct colours.");
                 }
             }
+            var failed = 0;
             foreach (var (need, baseSkin) in jobs)
             {
-                var r = LiveryGenerator.Generate(ws.ContentFolder, need.Model, baseSkin!, need.Without, log, ct, hues);
+                LiveryGenerator.Result r;
+                try { r = LiveryGenerator.Generate(ws.ContentFolder, need.Model, baseSkin!, need.Without, log, ct, hues); }
+                // One car whose livery can't be recoloured doesn't keep the others from theirs.
+                catch (Exception ex) when (ex is not OperationCanceledException && ++failed < jobs.Count)
+                {
+                    log.Report($"Error: {need.CarName}: {ex.Message}");
+                    continue;
+                }
                 foreach (var n in r.Notes) log.Report(n);
                 log.Report($"{need.CarName}: {(r.Created.Count == 1 ? "1 livery" : $"{r.Created.Count} liveries")} made ({string.Join(", ", r.Created)}).");
             }
@@ -1377,7 +1385,7 @@ public partial class MainWindow : Window
         var roster = _current.Roster;
         var entry = car.Entry;
         var realCar = entry.Car ?? entry.Team ?? entry.Driver;
-        var scope = $"in every {roster.Year} {roster.Category} race".Replace("  ", " ").Replace("every  ", "every ");
+        var scope = CarChoices.ScopeOf(roster, entry);
         // A stand-in row carries the real car it stands in for.
         if (_setup?.Grid.FirstOrDefault(s => ReferenceEquals(s.Car, car))?.RealCar is { } realOf) { car = realOf; entry = car.Entry; realCar = entry.Car ?? entry.Team ?? entry.Driver; }
         var current = CarChoices.Get(_ws, roster, entry);

@@ -5,7 +5,7 @@ namespace HistoricRosterApp;
 
 public partial class App : Application
 {
-    public static string LogPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "HistoricRoster", "error.log");
+    public static string LogPath => HistoricRosterPlugin.AppData.PathOf("error.log");
 
     public static void LogError(string where, Exception ex)
     {
@@ -30,6 +30,7 @@ public partial class App : Application
         TaskScheduler.UnobservedTaskException += (_, args) => { LogError("Task", args.Exception); args.SetObserved(); };
         base.OnStartup(e);
 
+        DarkTitleBar.Register();
         // The theme's Window style (background, font, text colour) for every window, the dialogs built in code
         // included: an implicit style only reaches the Window class itself, not the classes derived from it.
         if (TryFindResource(typeof(Window)) is Style windowStyle)

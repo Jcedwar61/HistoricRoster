@@ -14,7 +14,7 @@ public static class SimCastContext
 {
     public const int Schema = 2;
 
-    public static string Folder => Path.Combine(
+    public static string Folder => AppData.TestFolder is { } test ? Path.Combine(test, "SimCast") : Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SimCast");
 
     public static string FilePath => Path.Combine(Folder, "race_context.json");

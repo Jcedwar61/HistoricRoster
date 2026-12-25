@@ -30,7 +30,7 @@ public class RosterStore
         _catalogPrefix = Path.GetFileNameWithoutExtension(configuration.CatalogFile);
         Folder = Path.GetFullPath(configuration.RosterFolder);
         CapturedFolder = Path.Combine(Folder, "captured");
-        _databasePath = Path.Combine(Folder, configuration.DatabaseFile);
+        _databasePath = Path.Combine(Folder, configuration.DatabaseFile ?? ""); // (blank = no database)
         Directory.CreateDirectory(Folder);
         SeedBundledFiles();
     }
@@ -59,6 +59,9 @@ public class RosterStore
         var name = Path.GetFileName(path);
         return !name.StartsWith('_')
                && !name.StartsWith(_catalogPrefix, StringComparison.OrdinalIgnoreCase)
+               // The bundled catalog and database are put there under these names, whatever the config uses.
+               && !name.StartsWith("content_catalog", StringComparison.OrdinalIgnoreCase)
+               && !name.Equals(RosterDatabase.DefaultFileName, StringComparison.OrdinalIgnoreCase)
                && !string.Equals(Path.GetFullPath(path), _databasePath, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -66,10 +69,10 @@ public class RosterStore
     public IReadOnlyList<Roster> List()
     {
         var rosters = new List<Roster>();
-        foreach (var file in Directory.EnumerateFiles(Folder, "*.json").Order())
+        // "My race.json" and "my-race.json" have the same id: the one named like the id is the one that opens.
+        foreach (var same in Directory.EnumerateFiles(Folder, "*.json").Order().Where(IsRosterFile).GroupBy(IdOf))
         {
-            if (!IsRosterFile(file)) continue;
-            var roster = TryRead(file);
+            var roster = same.OrderByDescending(f => Path.GetFileNameWithoutExtension(f) == same.Key).Select(TryRead).FirstOrDefault(r => r != null);
             if (roster != null) rosters.Add(roster);
         }
         var ids = rosters.Select(r => r.Id).ToHashSet();
@@ -96,7 +99,7 @@ public class RosterStore
         return List().FirstOrDefault(r => r.Id == id);
     }
 
-    /// <summary>Rosters whose name, id, track, series or year contain every word of the query.</summary>
+    /// <summary>Rosters whose name, id, track, series or year contain every word of the query (accents ignored).</summary>
     public IReadOnlyList<Roster> Find(string query) => Find(List(), query);
 
     public static IReadOnlyList<Roster> Find(IReadOnlyList<Roster> rosters, string query)
@@ -105,7 +108,7 @@ public class RosterStore
         return rosters.Where(r =>
         {
             var text = $"{r.Id} {r.Name} {r.Category} {r.Series} {r.Year} {r.Track?.Name}";
-            return words.All(w => text.Contains(w, StringComparison.OrdinalIgnoreCase));
+            return words.All(w => TextFold.Contains(text, w));
         }).ToList();
     }
 

@@ -53,7 +53,8 @@ public static class Seasons
         => all.Where(r => KeyOf(r) == key && r.Entries.Count > 0)
             .GroupBy(RoundKey)
             .Select(g => g.OrderBy(r => r.Id.Length).First())
-            .OrderBy(r => r.Date ?? "").ThenBy(r => r.Id)
+            .OrderBy(r => r.Date is { Length: >= 10 } ? r.Date : $"{r.Date ?? "9999"}-99", StringComparer.Ordinal) // (without a day: last, not first)
+            .ThenBy(r => r.Id)
             .ToList();
 
     /// <summary>One race: two copies of it (same day and circuit) are one round, the two races of a double-header aren't
@@ -117,6 +118,10 @@ public static class Seasons
         return list;
     }
 
+    /// <summary>NASCAR's races that give no championship points for the finish: the Clash, the Duels and the All-Star Race.</summary>
+    public static bool IsExhibition(Roster r)
+        => r.Category == "NASCAR" && System.Text.RegularExpressions.Regex.IsMatch(r.Name, @"\b(Clash|Duel|All-Star|Showdown|Energy Open|Shootout|Unlimited)\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
     public static List<Standing> Standings(List<Roster> rounds, SeasonState s)
     {
         if (rounds.Count == 0) return new();
@@ -135,7 +140,7 @@ public static class Seasons
                 RoundState.Real => round.Roster.Entries.Where(e => e.Position is > 0).GroupBy(e => e.Driver).Select(g => (Driver: g.Key, Position: g.Min(e => e.Position)!.Value)),
                 _ => null,
             };
-            if (order == null) continue;
+            if (order == null || IsExhibition(round.Roster)) continue;
             foreach (var place in order.GroupBy(o => o.Position))
                 foreach (var (driver, position) in place)
                 {
