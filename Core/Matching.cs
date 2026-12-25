@@ -210,6 +210,8 @@ public static class TrackMatcher
         "circuit", "circuito", "autodrom", "autodromo", "speedway", "superspeedway", "motor", "motorsport", "motorsports",
         "international", "internacional", "park", "street", "course", "road", "grand", "prix", "the", "del", "des", "and",
         "ring", "race", "racing", "sports", "car", "cup", "series", "full", "new",
+        // Shared by circuits all over the world: "Phillip Island" isn't "Union Island".
+        "mile", "airport", "valley", "island", "paradise", "world", "club", "lake", "twin", "arena", "permanente",
     };
 
     private static HashSet<string> Words(string? text)
@@ -266,7 +268,7 @@ public static class TrackMatcher
         double Weight(string w) => w.Length >= 5 ? 3 : w.Length == 4 ? 2 : 1;
         var realCover = common.Sum(Weight) / real.Sum(Weight);
         var mineCover = common.Sum(Weight) / Math.Max(1, mine.Sum(Weight));
-        var keyHit = key.Any(w => w.Length >= 4 && mine.Contains(w));
+        var keyHit = key.Any(w => w.Length >= 4 && mine.Contains(w)) && key.Where(mine.Contains).Sum(Weight) >= key.Sum(Weight) * 0.5;
         var ok = realCover >= 0.6 || keyHit || (mineCover >= 0.75 && realCover >= 0.5);
         return ok ? realCover + mineCover + (keyHit ? 1 : 0) : 0;
     }

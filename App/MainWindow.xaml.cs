@@ -298,6 +298,8 @@ public partial class MainWindow : Window
             ScrollToRace(again);
         }
         Reselect();
+        // The filters can hide the open race; it still has to follow what's installed now.
+        if (again != null && _current?.Roster.Id == again.Roster.Id && !ReferenceEquals(_current, again)) ShowRace(again);
         await ComputeReadinessAsync();
         // "Only races I can run" lists nothing until the races are checked. (Not when you picked another meanwhile.)
         if (RaceList.SelectedItem == null) Reselect();
@@ -820,6 +822,7 @@ public partial class MainWindow : Window
               $"({string.Join(", ", needs.Select(n => $"{n.CarName}: {n.Without.Count} of {n.Drivers}"))}).";
         FindLiveriesButton.IsEnabled = GenerateLiveriesButton.IsEnabled = without > 0 && _cts == null;
         PaintLiveriesButton.IsEnabled = (without > 0 || generated) && _cts == null;
+        RemoveGeneratedButton.IsEnabled = _cts == null; // (a running job may be making them)
         RemoveGeneratedButton.Visibility = generated ? Visibility.Visible : Visibility.Collapsed;
     }
 

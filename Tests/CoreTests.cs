@@ -556,6 +556,50 @@ public class CoreTests
     [InlineData("nothing", 2004, null, null)]
     public void Wiki_Dates(string text, int year, DayOfWeek? day, string? expected) => Assert.Equal(expected, WikipediaImporter.DateFromText(text, year, day));
 
+    [Theory]
+    [InlineData("{{Use mdy dates|date=May 2020}}\n{{Infobox race report|flag=X|title=2026 Perth|date=31 July - 2 August|location=[[A, B]]|weather={{convert|24|C}}}}", 2026, "2026-08-02")]
+    [InlineData("{{Infobox\n| Date = {{Start date|2026|8|2}}\n}}", 2026, "2026-08-02")]
+    [InlineData("{{x\nDate          = November 7|\n}}", 2004, "2004-11-07")]
+    [InlineData("The '''2026 Perth''' was held from Friday 31 July to Sunday 2 August 2026.<ref>{{cite|date=May 1, 2026}}</ref>", 2026, "2026-08-02")]
+    public void Wiki_InfoboxOnOneLine_GivesItsDate(string wikitext, int year, string expected) => Assert.Equal(expected, WikipediaImporter.WikitextDate(wikitext, year, null, 0));
+
+    [Fact]
+    public void Downloads_AreMatchedToTheMissingCarsByName()
+    {
+        using var t = new TestFolder();
+        WantedItem Car(string label, string? folder = null) => new("car", folder, null, label, "https://example.com");
+        var wanted = new List<WantedItem> { Car("Lotus 78"), Car("Lotus 79"), Car("Ferrari 312 T3 (1978)"), Car("Brabham BT46", "bt46") };
+        string? Of(string folder, List<WantedItem>? left = null, string archive = "download") => ContentGetter.WantedOf("car", folder, archive, t.Content, left ?? wanted)?.Label;
+        Assert.Equal("Lotus 79", Of("lotus_79"));
+        Assert.Equal("Ferrari 312 T3 (1978)", Of("f312", archive: "Ferrari 312 T3 1978 v1.2"));
+        Assert.Null(Of("mclaren_m23"));
+        Assert.Null(Of("bt46")); // counted by its folder
+        Assert.Equal("Lotus 78", Of("some_other_name", new() { wanted[0] }));
+    }
+
+    [Fact]
+    public void AiKeyFromTheEnvironment_IsNotSaved()
+    {
+        const string v = "DEEPSEEK_API_KEY"; var before = Environment.GetEnvironmentVariable(v);
+        try
+        {
+            Environment.SetEnvironmentVariable(v, "first");
+            var s = new HistoricRosterPlugin.Ai.AiSettings();
+            s.Set(HistoricRosterPlugin.Ai.AiProvider.DeepSeek, s.DeepSeekKey, null, null);
+            Environment.SetEnvironmentVariable(v, "second");
+            Assert.Equal("second", s.DeepSeekKey);
+            s.Set(HistoricRosterPlugin.Ai.AiProvider.DeepSeek, "mine", null, null);
+            Assert.Equal("mine", s.DeepSeekKey);
+        }
+        finally { Environment.SetEnvironmentVariable(v, before); }
+    }
+
+    [Theory]
+    [InlineData("4–6 May 2017", 1, 1, "2017-05-06")] [InlineData("October 25–27, 2002", 1, 1, "2002-10-27")] [InlineData("31 October – 2 November 2014", 1, 1, "2014-11-02")] [InlineData("October 31 – November 2, 2014", 1, 2, "2014-11-01")]
+    [InlineData("17–20 March 2005", 1, 2, "2005-03-19")] [InlineData("17–20 March 2005", 2, 2, "2005-03-20")] [InlineData("17–20 March 2005", 1, 3, "2005-03-19")] [InlineData("17–20 March 2005", 2, 3, "2005-03-20")] [InlineData("July 8, 2018", 1, 2, "2018-07-08")]
+    public void Wiki_RaceWeekend_GivesTheRaceDay_NotPractice(string text, int race, int races, string expected)
+        => Assert.Equal(expected, WikipediaImporter.DateFromText(text, int.Parse(expected[..4]), null, WikiSeasonImporter.DaysBeforeEnd(race, races)));
+
     // ================================================================== Content Manager, ini
 
     [Fact]
@@ -699,7 +743,7 @@ public class CoreTests
     {
         var entries = new[] { E("Juan Fangio", number: "24", grid: 1, laps: 55), E("Luigi Fagioli", number: "24", grid: 1, laps: 55), E("Juan Fangio", number: "8", grid: 7, laps: 77), E("Luigi Fagioli", number: "8", grid: 7, laps: 77),
             E("Late", number: "5", grid: 9, laps: 0, status: "Not started") };
-        Assert.Equal(new[] { ("24", "Juan Fangio"), ("8", "Luigi Fagioli") }, RaceSetup.Starters(entries).Select(e => (e.Number!, e.Driver)).Order());
+        Assert.Equal(new[] { ("24", "Juan Fangio"), ("8", "Luigi Fagioli") }, StartingGrid.Starters(entries).Select(e => (e.Number!, e.Driver)).Order());
     }
 
     [Fact]

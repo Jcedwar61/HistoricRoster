@@ -232,12 +232,18 @@ public class AppSettings
 
     private const int CurrentVersion = 2;
     private static string FilePath => AppData.PathOf("settings.json");
+    /// <summary>The file couldn't be read: it's kept as settings.json.bak before the first save replaces it.</summary>
+    private bool _unreadable;
 
     public static AppSettings Load()
     {
         AppSettings s;
-        try { s = File.Exists(FilePath) ? JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath)) ?? new() : new(); }
-        catch { s = new(); }
+        for (var attempt = 1; ; attempt++)
+        {
+            try { s = File.Exists(FilePath) ? JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath)) ?? new() : new(); break; }
+            catch (IOException) when (attempt < 10) { Thread.Sleep(100); } // another program (backup, antivirus) is reading it
+            catch { s = new() { _unreadable = true }; break; }
+        }
         if (s.SettingsVersion < 2)
         {
             // Older settings files: new defaults (Safety Car off, only runnable races listed).
@@ -252,6 +258,8 @@ public class AppSettings
     {
         try
         {
+            if (_unreadable && File.Exists(FilePath)) File.Copy(FilePath, FilePath + ".bak", overwrite: true);
+            _unreadable = false;
             // Through a temporary file: a crash halfway must not lose the settings and keys.
             AppData.WriteText(FilePath, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
         }

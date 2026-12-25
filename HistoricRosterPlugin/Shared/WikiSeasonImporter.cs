@@ -174,7 +174,7 @@ public class WikiSeasonImporter
             if (e.Car == null && defaultCar != null) e.Car = defaultCar;
         }
 
-        var date = WikipediaImporter.InfoboxDate(html, year) ?? year.ToString();
+        string Day(int race) => WikipediaImporter.InfoboxDate(html, year, null, DaysBeforeEnd(race, races.Count)) ?? year.ToString();
         return races.Select((entries, i) => new Roster
         {
             Id = RosterIds.Slugify($"{series.Key}-{pageTitle}{(races.Count > 1 ? $"-race-{i + 1}" : "")}"),
@@ -182,7 +182,7 @@ public class WikiSeasonImporter
             Category = series.Category(year),
             Series = series.SeriesName(year),
             Year = year,
-            Date = date,
+            Date = Day(i + 1),
             Track = new RosterTrack { Name = track.Name, Key = track.Key, Locality = track.Locality },
             Source = "Wikipedia: https://en.wikipedia.org/wiki/" + Uri.EscapeDataString(pageTitle.Replace(' ', '_')),
             Notes = string.Join(" ", new[] { note, races.Count > 1 ? $"Race {i + 1} of {races.Count} of the weekend." : null }
@@ -190,6 +190,12 @@ public class WikiSeasonImporter
             Entries = entries,
         }).ToList();
     }
+
+    /// <summary>
+    /// How long before the end of a race weekend ("4–6 May") a race is: the only race is on the last day, the first half
+    /// of several the day before. (The first day is practice, with other weather.)
+    /// </summary>
+    public static int DaysBeforeEnd(int race, int races) => race * 2 <= races ? 1 : 0;
 
     /// <summary>
     /// Gives entries without a car the chassis the season's "Teams and drivers" table lists for the driver (CART-era

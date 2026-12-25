@@ -10,7 +10,7 @@
         <AssemblyName>HistoricRoster</AssemblyName>
         <ApplicationIcon>app.ico</ApplicationIcon>
         <Product>Historic Roster</Product>
-        <Version>1.15.0</Version>
+        <Version>1.15.1</Version>
     </PropertyGroup>
 
     <ItemGroup>
@@ -22,6 +22,7 @@
         <None Include="..\HistoricRosterPlugin\rosters\*.json" Link="rosters\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
         <None Include="..\README.md" Link="USER_GUIDE.md" CopyToOutputDirectory="PreserveNewest" />
         <!-- The Historic Roster in-game (CSP) app: installed into Assetto Corsa when you watch an AI race. -->
-        <None Include="..\CspApp\HistoricRoster\**\*" Link="CspApp\HistoricRoster\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+        <None Include="..\README.md" Link="CspApp\HistoricRoster\USER_GUIDE.md" CopyToOutputDirectory="PreserveNewest" />
+        <None Include="..\CspApp\HistoricRoster\**\*" Exclude="..\CspApp\HistoricRoster\USER_GUIDE.md" Link="CspApp\HistoricRoster\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     </ItemGroup>
 </Project>

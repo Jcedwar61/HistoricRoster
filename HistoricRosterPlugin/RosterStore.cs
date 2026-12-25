@@ -128,6 +128,11 @@ public class RosterStore
                 Log.Information("HistoricRoster: loaded {Count} rosters from {Path}", rosters.Count, _databasePath);
                 return rosters;
             }
+            catch (IOException ex)
+            {
+                Log.Warning("HistoricRoster: {Path} is in use, reading it again later ({Reason})", _databasePath, ex.Message);
+                return _dbCache?.Rosters ?? Array.Empty<Roster>();
+            }
             catch (Exception ex)
             {
                 Log.Error(ex, "HistoricRoster: could not read roster database {Path}", _databasePath);
@@ -251,7 +256,13 @@ public class RosterStore
         if (!file.Exists) return null;
         var (stamp, size) = (file.LastWriteTimeUtc, file.Length);
         if (_files.TryGetValue(path, out var known) && known.Stamp == stamp && known.Size == size) return known.Roster;
-        var roster = Read(path);
+        Roster? roster;
+        try { roster = Read(path); }
+        catch (IOException ex)
+        {
+            Log.Warning("HistoricRoster: {Path} is in use, reading it again later ({Reason})", path, ex.Message);
+            return known.Roster;
+        }
         _files[path] = (stamp, size, roster);
         return roster;
     }
@@ -266,7 +277,7 @@ public class RosterStore
             if (string.IsNullOrWhiteSpace(roster.Name)) roster.Name = roster.Id;
             return roster;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not IOException)
         {
             Log.Warning(ex, "HistoricRoster: skipping invalid roster file {Path}", path);
             return null;

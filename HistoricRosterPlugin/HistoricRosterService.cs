@@ -105,6 +105,7 @@ public class HistoricRosterService : IHostedService
         client.SendChatMessage($"{LiveRoster.RosterName}: you are driving {slot.Driver}'s {number}{car}" +
                                (string.IsNullOrWhiteSpace(slot.Team) ? "" : $" ({slot.Team})"));
         var real = slot.RealPosition != null ? $"P{slot.RealPosition}" : slot.RealStatus ?? "not classified";
+        if (slot.RealPosition == null && slot.RealStatus == null && slot.RealGrid == null) return; // no results known
         client.SendChatMessage($"Real race: started P{slot.RealGrid?.ToString() ?? "?"}, finished {real}." +
                                (LiveRoster.Conditions != null ? $" Conditions: {LiveRoster.Conditions}." : "") +
                                (_configuration.CompareWithHistory ? " Beat it!" : ""));
@@ -178,7 +179,9 @@ public class HistoricRosterService : IHostedService
 
             var real = slot.RealPosition != null ? $"P{slot.RealPosition}" : slot.RealStatus ?? "not classified";
             string verdict;
-            if (yours == null) verdict = $"You weren't classified. {slot.Driver}'s real result: {real}.";
+            if (slot.RealPosition == null && slot.RealStatus == null)
+                verdict = (yours == null ? "You weren't classified" : $"You finished P{yours}") + $" as {slot.Driver}. The real result isn't known.";
+            else if (yours == null) verdict = $"You weren't classified. {slot.Driver}'s real result: {real}.";
             else if (slot.RealPosition == null) verdict = $"You finished P{yours} as {slot.Driver}, who really retired ({real}). Better than history!";
             else
             {

@@ -286,7 +286,7 @@ public class ContentResolver
     }
 
     /// <summary>Reads "pitboxes" from the track's ui_track.json, if present.</summary>
-    private int? ReadPitBoxes(string folder, string? layout)
+    public int? ReadPitBoxes(string folder, string? layout)
     {
         var ui = layout == null
             ? Path.Combine(_options.ContentFolder, "tracks", folder, "ui", "ui_track.json")

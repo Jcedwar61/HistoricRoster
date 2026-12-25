@@ -42,6 +42,12 @@ public class RosterDatabase
             if (r.Id == "supercars-2002-adelaide-500-race-1" && r.Entries.Any(e => e.Driver == "Holden Racing Team"))
                 foreach (var e in r.Entries) (e.Driver, e.Team) = (e.Team ?? e.Driver, e.Driver);
             if (RaceDays.TryGetValue(r.Id, out var day)) r.Date = day;
+            // Tables whose "Car" column is the start number.
+            if (r.Category == "IndyCar" && r.Entries.Any(e => e.Car != null) && r.Entries.All(e => e.Car == null || Regex.IsMatch(e.Car, @"^#?\d{1,3}$")))
+            {
+                var series = WikiSeasonImporter.Series.First(s => s.Key == (r.Id.StartsWith("cart-", StringComparison.Ordinal) ? "cart" : "indycar"));
+                foreach (var e in r.Entries) (e.Number, e.Car) = (e.Number ?? e.Car?.TrimStart('#'), series.DefaultCar?.Invoke(r.Year ?? 0));
+            }
             if (r.Category is not ("NASCAR" or "IndyCar")) continue;
 
             // Tables of qualifying races come one after the other, each from its own winner on.
@@ -103,6 +109,7 @@ public class RosterDatabase
         ["indycar-2019-iowa-300"] = "2019-07-20",
         ["indycar-2019-rev-group-grand-prix-at-road-america"] = "2019-06-23",
         ["indycar-2021-honda-indy-200"] = "2021-07-04",
+        ["indycar-2018-iowa-corn-300"] = "2018-07-08", ["indycar-2018-bommarito-automotive-group-500"] = "2018-08-25",
         ["le-mans-1976"] = "1976-06-12", ["spa-24-2001"] = "2001-08-04", ["spa-24-2012"] = "2012-07-28", ["wec-2019-6-hours-of-fuji"] = "2019-10-06",
         ["indycar-2018-indycar-grand-prix"] = "2018-05-12", ["indycar-2018-kohler-grand-prix"] = "2018-06-24", ["indycar-2019-chevrolet-detroit-grand-prix-race-1"] = "2019-06-01",
         ["indycar-2014-chevrolet-detroit-belle-isle-grand-prix-race-2"] = "2014-06-01",
@@ -119,6 +126,15 @@ public class RosterDatabase
     /// </summary>
     public static string WithoutMarks(string drivers)
         => Regex.Replace(drivers, @"(\s*\((i|[A-Z]{1,3}|Brazil|Canada|Italy|Japan|Mexico)\)\d?|\s*[*†‡#^])+(?=\s*(/|$))", "", RegexOptions.CultureInvariant).Trim();
+
+    /// <summary>The id versions up to 1.14 gave this race when its name has an accent ("s-o-paulo"), else its id.</summary>
+    public static string OldId(Roster r)
+    {
+        var name = NameWithoutYear(r);
+        var now = RosterIds.Slugify(name);
+        return now.Length > 0 && r.Id.EndsWith(now, StringComparison.Ordinal)
+            ? r.Id[..^now.Length] + Regex.Replace(name.ToLowerInvariant(), "[^a-z0-9]+", "-", RegexOptions.CultureInvariant).Trim('-') : r.Id;
+    }
 
     private static string NameWithoutYear(Roster r) => Regex.Replace(r.Name, @"^\d{4}\s+", "");
 

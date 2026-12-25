@@ -99,6 +99,14 @@ public static class Seasons
 
     public static List<SeasonRound> RoundStates(List<Roster> rounds, SeasonState s)
     {
+        // Seasons saved before a race stored twice lost its old id.
+        foreach (var r in rounds)
+        {
+            var old = RosterDatabase.OldId(r);
+            if (old == r.Id) continue;
+            if (s.JoinedRosterId == old) s.JoinedRosterId = r.Id;
+            if (s.Results.Remove(old, out var saved)) s.Results.TryAdd(r.Id, saved);
+        }
         var join = Math.Max(0, rounds.FindIndex(r => r.Id == s.JoinedRosterId));
         var list = new List<SeasonRound>();
         var nextGiven = false;

@@ -82,7 +82,7 @@
                             <Button x:Name="AiSearchButton" DockPanel.Dock="Right" Content="✦ AI" Style="{StaticResource SmallButton}" Margin="8,0,0,0" Height="34"
                                     Click="AiSearch_Click" ToolTip="Search in plain words with AI, e.g. 'Hakkinen's title-deciding races' or 'wet Le Mans in the 90s'"/>
                             <Grid>
-                                <TextBox x:Name="SearchBox" Padding="30,0,8,0" Height="34" TextChanged="Filter_Changed" KeyDown="SearchBox_KeyDown"
+                                <TextBox x:Name="SearchBox" Padding="30,0,8,0" Height="34" TextChanged="Filter_Changed" PreviewKeyDown="SearchBox_KeyDown"
                                          ToolTip="Search: name, track, year (e.g. 'monza 2006', 'le mans'). Ctrl+Enter asks the AI."/>
                                 <!-- magnifier and placeholder -->
                                 <Path Data="M6,0 A6,6 0 1 1 5.99,0 M10.5,10.5 L14,14" Stroke="{StaticResource Muted}" StrokeThickness="1.6"

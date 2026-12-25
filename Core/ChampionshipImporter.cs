@@ -146,7 +146,8 @@ public static class ChampionshipImporter
             }
 
             var seasonRaces = races.Where(r => r.Year == year && (category == null || r.Category == category)).ToList();
-            var seasonDrivers = seasonRaces.SelectMany(r => r.Entries).Select(e => e.Driver).Distinct().ToList();
+            var seasonDrivers = seasonRaces.SelectMany(r => r.Entries) // each driver of a crew
+                .SelectMany(e => e.Driver.Split('/', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)).Distinct().ToList();
 
             // Seats.
             int seatRules = 0, found = 0, seats = 0;

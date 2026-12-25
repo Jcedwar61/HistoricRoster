@@ -93,7 +93,7 @@ public partial class RosterInstaller
     private static bool HasTrackParams(string folder)
     {
         var path = Path.Combine("cfg", "data_track_params.ini");
-        return !File.Exists(path) || File.ReadLines(path).Any(l => l.Trim() == $"[{folder}]");
+        return !File.Exists(path) || !string.IsNullOrWhiteSpace(GetIniValue(File.ReadAllText(path), folder, "TIMEZONE"));
     }
 
     public InstallResult Install(Roster roster, InstallOptions options)
@@ -119,7 +119,16 @@ public partial class RosterInstaller
             throw new InvalidOperationException($"The server can't start on {trackFolder}: the track isn't in cfg/data_track_params.ini. Add it there "
                                                 + "(assettoserver.org/docs/common-configuration-errors#missing-track-params), or set MissingTrackParams: true under IgnoreConfigurationErrors in extra_cfg.yml.");
 
-        var maxSlots = _configuration.MaxSlots > 0 ? _configuration.MaxSlots : content.Track?.PitBoxes ?? 0;
+        // The pit boxes of the track the race will be on: with LoadTrack off, the server's own.
+        var boxes = content.Track?.PitBoxes;
+        if ((!_configuration.LoadTrack || content.Track == null) && File.Exists(ServerCfgPath))
+        {
+            var cfg = File.ReadAllText(ServerCfgPath);
+            var current = GetIniValue(cfg, "SERVER", "TRACK")?.Split('/', '\\').Last(); // "csp/2651/../imola"
+            var layout = GetIniValue(cfg, "SERVER", "CONFIG_TRACK");
+            boxes = string.IsNullOrWhiteSpace(current) ? null : _resolver.ReadPitBoxes(current, string.IsNullOrWhiteSpace(layout) ? null : layout);
+        }
+        var maxSlots = _configuration.MaxSlots > 0 ? _configuration.MaxSlots : boxes ?? 0;
 
         var library = options.StandIns == StandInMode.SameClass ? _resolver.Library : null;
         if (options.StandIns == StandInMode.SameClass && library == null)
@@ -136,7 +145,9 @@ public partial class RosterInstaller
         ini.AppendLine();
 
         var standIns = 0;
-        foreach (var real in Order(content.Cars, c => c.Entry, options.Order))
+        // One car for each that raced: not those who never started, nor every driver of a shared car.
+        var starters = StartingGrid.Starters(Order(content.Cars, c => c.Entry, options.Order).Select(c => c.Entry));
+        foreach (var real in Order(content.Cars.Where(c => starters.Contains(c.Entry)), c => c.Entry, options.Order))
         {
             var car = real;
             string? standInFor = null;
@@ -414,6 +425,9 @@ public partial class RosterInstaller
             if (path == EntryListPath) _store.RestoreActive(stamp);
             Log.Information("HistoricRoster: restored {Backup} to {Path}", backup, path);
         }
+        // Seats booked or given up since that load.
+        try { if (restored.Count > 0 && _store.GetActive() is { } active) ApplyBookingsLocked(active); }
+        catch (InvalidOperationException ex) { Log.Warning("HistoricRoster: seats not written to the restored entry list: {Reason}", ex.Message); }
         return restored;
     }
 

@@ -88,7 +88,8 @@ public class CarRule
     public bool Picked { get; set; }
 
     /// <summary>A car's name says which car it is, not only its make: "BMW M3", not "Dallara".</summary>
-    public static bool NamesOneCar(string? car) => car != null && Words(car).Count >= 2;
+    public static bool NamesOneCar(string? car) => car != null && Words(car) is { Count: >= 2 } w && w.Except(LongMakes).Any();
+    private static readonly string[] LongMakes = { "aston", "martin", "alfa", "romeo", "mercedes", "amg", "benz" };
 
     /// <summary>AC car folder. Null = no AC car known yet (only the download search is offered).</summary>
     public string? Model { get; set; }
@@ -119,6 +120,7 @@ public class CarRule
                    : Category != null && !string.Equals(Category, category, StringComparison.OrdinalIgnoreCase)
                      && !Contains(entry.Class, Category)) return false;
         if (Picked && Car == null && Team == null && Driver == null) return false; // names nothing: not for every car
+        if (Picked && Car == null && !string.IsNullOrWhiteSpace(entry.Car)) return false; // picked for the team's entries without a car name
         if (!MatchesYear(year)) return false;
         if (Team != null && !(Exact ? Equal(entry.Team, Team) : EitherContains(Chassis(category, entry.Team), Team))) return false;
         if (Car != null && !(Exact ? SameCar(entry.Car, Car) : EitherContains(entry.Car, Car))) return false;

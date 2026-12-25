@@ -97,7 +97,7 @@
             <Setter Property="Control.Template">
                 <Setter.Value>
                     <ControlTemplate>
-                        <Border Margin="-3" CornerRadius="10" BorderThickness="2" BorderBrush="#66D7261E"/>
+                        <Border Margin="-3" CornerRadius="10" BorderThickness="2" BorderBrush="{StaticResource Accent}"/>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
@@ -378,7 +378,7 @@
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsHighlighted" Value="True">
-                                <Setter TargetName="b" Property="Background" Value="{StaticResource Hover}"/>
+                                <Setter TargetName="b" Property="Background" Value="{StaticResource Track}"/>
                             </Trigger>
                             <Trigger Property="IsSelected" Value="True">
                                 <Setter TargetName="b" Property="Background" Value="{StaticResource AccentSoft}"/>
@@ -419,6 +419,9 @@
                                 <Setter TargetName="box" Property="Background" Value="{StaticResource AccentGradient}"/>
                                 <Setter TargetName="box" Property="BorderBrush" Value="{StaticResource AccentDark}"/>
                                 <Setter TargetName="tick" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="box" Property="BorderBrush" Value="{StaticResource Ink}"/>
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter Property="Opacity" Value="0.5"/>
