@@ -229,7 +229,7 @@ public static class RealRaceTime
 
     /// <summary>The event's usual local start ("16:00" for Le Mans), when the roster has one.</summary>
     public static TimeSpan? UsualStart(Roster r)
-        => r.UsualLocalTime != null && TimeSpan.TryParse(r.UsualLocalTime, CultureInfo.InvariantCulture, out var t) ? t : null;
+        => r.UsualLocalTime != null && TimeSpan.TryParse(r.UsualLocalTime, CultureInfo.InvariantCulture, out var t) && t >= TimeSpan.Zero && t < TimeSpan.FromDays(1) ? t : null;
 
     /// <summary>Real day and place only (the start time and weather stay as picked).</summary>
     public static void ApplyPlace(RaceSetup s, ContentLibrary? lib)
@@ -247,7 +247,7 @@ public static class RealRaceTime
     public static void Apply(RaceSetup s, Conditions c, ContentLibrary? lib, string acRoot, string? raceIniPath)
     {
         ApplyPlace(s, lib);
-        s.TimeOfDay = TimeSpan.FromMinutes(Math.Round(c.LocalStart.TotalMinutes));
+        s.TimeOfDay = TimeSpan.FromMinutes(Math.Round(c.LocalStart.TotalMinutes) % 1440);
         if (c.Date != null) s.RaceDate = c.Date;
         if (c.Latitude != null && c.Longitude != null) { s.Latitude = c.Latitude; s.Longitude = c.Longitude; }
         s.UtcOffsetSeconds = c.UtcOffsetSeconds;
@@ -319,7 +319,7 @@ public static class RaceIniWriter
         // Time zone on race day.
         TimeZoneInfo? tz = null;
         if (s.TimeZone != null) try { tz = TimeZoneInfo.FindSystemTimeZoneById(s.TimeZone); } catch { /* unknown id */ }
-        var localStart = s.RaceDate?.ToDateTime(TimeOnly.FromTimeSpan(s.TimeOfDay));
+        var localStart = s.RaceDate?.ToDateTime(TimeOnly.MinValue) + s.TimeOfDay;
         int? offset = s.UtcOffsetSeconds ?? (tz != null && localStart != null ? (int)tz.GetUtcOffset(localStart.Value).TotalSeconds : null);
         int? baseOffset = tz != null ? (int)tz.BaseUtcOffset.TotalSeconds : offset;
 
@@ -695,10 +695,22 @@ public static class AcLauncher
                 ? @"Software\Classes\acmanager\shell\open\command" : @"acmanager\shell\open\command");
             if (key?.GetValue(null) is not string command) continue;
             // "F:\Content Manager.exe" "%1"
-            var exe = command.StartsWith('"') ? command[1..command.IndexOf('"', 1)] : command.Split(' ')[0];
-            if (File.Exists(exe)) return exe;
+            if (ExeOf(command) is { } exe && File.Exists(exe)) return exe;
         }
         return null;
+    }
+
+    /// <summary>The program in a registry open command: quoted, or a plain path that can hold spaces.</summary>
+    public static string? ExeOf(string command)
+    {
+        command = command.Trim();
+        if (command.StartsWith('"'))
+        {
+            var end = command.IndexOf('"', 1);
+            return end > 1 ? command[1..end] : null;
+        }
+        var exe = command.IndexOf(".exe", StringComparison.OrdinalIgnoreCase);
+        return exe > 0 ? command[..(exe + 4)] : command.Length > 0 ? command.Split(' ')[0] : null;
     }
 
     /// <summary>

@@ -1,4 +1,4 @@
-using System.Diagnostics;
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using HistoricRosterPlugin.Ai;
@@ -20,7 +20,7 @@ public record DbBuildOptions
     public bool Refresh { get; init; }
     /// <summary>The AI parses the Wikipedia race articles whose results table the regex can't read. Null = off.</summary>
     public AskAi? WikiAi { get; init; }
-    /// <summary>OpenAI / DeepSeek fill in what the sources lack (real F1 chassis names). Null = no AI.</summary>
+    /// <summary>The AI services fill in what the sources lack (real F1 chassis names). Null = no AI.</summary>
     public AiSettings? Ai { get; init; }
 }
 
@@ -30,6 +30,35 @@ public static class DatabaseBuilder
     public static async Task<RosterDatabase> BuildAsync(string dbPath, DbBuildOptions o, IProgress<string> log, CancellationToken ct = default)
     {
         var db = RosterDatabase.Load(dbPath);
+        // Wikipedia event-years that had no usable results: not asked again (each request counts towards
+        // Wikipedia's rate limit, which otherwise makes every update wait minutes). --refresh asks again.
+        // Also the seasons already read completely.
+        var skipPath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(dbPath))!, "_wiki_no_results.json");
+        var skip = o.Refresh ? new HashSet<string>() : AppData.Load<HashSet<string>>(skipPath) ?? new HashSet<string>();
+        try { return await BuildAsync(db, dbPath, skip, skipPath, o, log, ct); }
+        catch
+        {
+            // Stopped (or failed) halfway: what was downloaded so far is kept.
+            db.Save(dbPath);
+            try { AppData.Save(skipPath, skip); } catch { /* only saves time next run */ }
+            throw;
+        }
+    }
+
+    /// <summary>The database copy of a race takes over what later steps filled in and the source doesn't have (the AI's
+    /// chassis names and start times), so downloading it again doesn't lose that.</summary>
+    internal static void KeepFilledIn(Roster old, Roster fresh)
+    {
+        fresh.Time ??= old.Time;
+        fresh.UsualLocalTime ??= old.UsualLocalTime;
+        if (fresh.Category != "F1") return;
+        foreach (var e in fresh.Entries.Where(e => e.Car == $"{e.Team} {fresh.Year}"))
+            if (old.Entries.FirstOrDefault(x => x.Driver == e.Driver && x.Team == e.Team && x.Number == e.Number)?.Car is { Length: > 0 } car) e.Car = car;
+    }
+
+    private static async Task<RosterDatabase> BuildAsync(RosterDatabase db, string dbPath, HashSet<string> skip, string skipPath,
+        DbBuildOptions o, IProgress<string> log, CancellationToken ct)
+    {
         var to = Math.Min(o.To, DateTime.UtcNow.Year);
         var before = db.Rosters.Count;
         var added = 0;
@@ -38,6 +67,7 @@ public static class DatabaseBuilder
 
         void Add(Roster r)
         {
+            if (db.Rosters.Find(x => x.Id == r.Id) is { } old) KeepFilledIn(old, r);
             db.Upsert(r);
             if (++added % 25 == 0) db.Save(dbPath); // checkpoint
         }
@@ -48,12 +78,35 @@ public static class DatabaseBuilder
             for (var y = o.From; y <= to; y++)
             {
                 ct.ThrowIfCancellationRequested();
-                if (!o.Refresh && db.Rosters.Count(r => r.Category == "F1" && r.Year == y) >= 15 && y < DateTime.UtcNow.Year)
-                    continue;
+                // A past season that is complete isn't downloaded again. Seasons had from 6 races (1950) to 24.
+                var past = y < DateTime.UtcNow.Year;
+                if (!o.Refresh && past && skip.Contains($"f1-season:{y}")) continue;
+                string Round(int round) => $"f1-{y}-{round:00}-";
                 try
                 {
+                    if (!o.Refresh && past && db.Rosters.Any(r => r.Id.StartsWith($"f1-{y}-")))
+                    {
+                        var rounds = await f1.ListSeasonAsync(y, ct);
+                        await Task.Delay(400, ct);
+                        if (rounds.Count > 0 && rounds.All(e => int.TryParse(e.Key, out var n) && db.Rosters.Any(r => r.Id.StartsWith(Round(n)))))
+                        {
+                            skip.Add($"f1-season:{y}");
+                            continue;
+                        }
+                    }
                     var season = await f1.ImportSeasonAsync(y, TimeSpan.FromMilliseconds(400), ct);
-                    foreach (var r in season) Add(r);
+                    foreach (var r in season)
+                    {
+                        // The round under an earlier name of the race is the same race.
+                        var round = r.Id[..Math.Min(r.Id.Length, Round(1).Length)];
+                        if (db.Rosters.Find(x => x.Id != r.Id && x.Id.StartsWith(round)) is { } renamed)
+                        {
+                            KeepFilledIn(renamed, r);
+                            db.Rosters.Remove(renamed);
+                        }
+                        Add(r);
+                    }
+                    if (past && season.Count > 0) skip.Add($"f1-season:{y}");
                     log.Report($"F1 {y}: {season.Count} races");
                 }
                 catch (OperationCanceledException) { throw; }
@@ -65,6 +118,9 @@ public static class DatabaseBuilder
         if (o.Series.Contains("nascar"))
         {
             var nascar = new NascarImporter();
+            // The list's race name can differ from the result's, so known races go by the feed's race id.
+            static string? FeedId(Roster r) => System.Text.RegularExpressions.Regex.Match(r.Source ?? "", @"cacher/(\d{4}/\d+/\d+)/weekend-feed") is { Success: true } m ? m.Groups[1].Value : null;
+            var knownFeed = db.Rosters.Select(FeedId).OfType<string>().ToHashSet();
             foreach (var s in o.NascarSeries)
                 for (var y = Math.Max(o.From, NascarImporter.FirstYear); y <= to; y++)
                 {
@@ -75,16 +131,19 @@ public static class DatabaseBuilder
                     catch (Exception ex) { failures++; log.Report($"NASCAR {y} series {s}: list failed ({ex.Message})"); continue; }
 
                     var got = 0;
-                    foreach (var race in races.Where(r => DateTime.TryParse(r.Date, out var d) && d < DateTime.UtcNow.Date))
+                    foreach (var race in races.Where(r => DateTime.TryParse(r.Date, CultureInfo.InvariantCulture, out var d) && d < DateTime.UtcNow.Date))
                     {
-                        var id = RosterIds.Slugify($"nascar-{y}-s{s}-{race.Name}");
-                        if (!o.Refresh && db.Contains(id)) continue;
+                        var feedId = $"{y}/{s}/{race.Key}";
+                        if (!o.Refresh && knownFeed.Contains(feedId)) continue;
                         try
                         {
-                            var imported = await nascar.ImportAsync(y, s, int.Parse(race.Key), ct);
-                            // The list's race name can differ from the result's: count only races really new.
+                            var imported = await nascar.ImportAsync(y, s, int.Parse(race.Key, CultureInfo.InvariantCulture), ct);
+                            // Two races of a season with the same name (both Duels, a double-header) are two races.
+                            if (db.Rosters.Find(x => x.Id == imported.Id) is { } same && FeedId(same) is { } other && other != feedId)
+                                imported.Id = RosterIds.Slugify($"{imported.Id}-{race.Key}");
                             if (!db.Contains(imported.Id)) got++;
                             Add(imported);
+                            knownFeed.Add(feedId);
                         }
                         catch (OperationCanceledException) { throw; }
                         catch (Exception ex) { failures++; log.Report($"  {race.Name}: {ex.Message}"); }
@@ -94,10 +153,6 @@ public static class DatabaseBuilder
                 }
         }
 
-        // Wikipedia event-years that had no usable results: not asked again (each request counts towards
-        // Wikipedia's rate limit, which otherwise makes every update wait minutes). --refresh asks again.
-        var skipPath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(dbPath))!, "_wiki_no_results.json");
-        var skip = o.Refresh ? new HashSet<string>() : AppData.Load<HashSet<string>>(skipPath) ?? new HashSet<string>();
 
         // IMSA (WeatherTech and Michelin Pilot Challenge) from IMSA's timing archive: every round from 2016 on. These
         // official results replace the Wikipedia copies of Daytona, Sebring and Petit Le Mans (same ids).
@@ -183,6 +238,11 @@ public static class DatabaseBuilder
         foreach (var series in WikiSeasonImporter.Series.Where(s => o.Series.Contains(s.Key)))
         {
             var got = 0;
+            // --refresh: this series' own races are read again; those that came from another source stay as they are.
+            var again = o.Refresh
+                ? db.Rosters.Where(r => r.Id.StartsWith(series.Key + "-")).Select(r => WikiTitle(r.Source)).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase)
+                : new HashSet<string>();
+            bool Known(string title) => wikiSources.Contains(title) && !again.Contains(title);
             for (var y = Math.Max(o.From, series.FromYear); y <= Math.Min(to, series.ToYear); y++)
             {
                 ct.ThrowIfCancellationRequested();
@@ -208,7 +268,7 @@ public static class DatabaseBuilder
                 {
                     ct.ThrowIfCancellationRequested();
                     // Races already in the database (Le Mans, Bathurst, the Indy 500 of another season article ...).
-                    if (wikiSources.Contains(title) || (!o.Refresh && skip.Contains("wiki:" + title))) continue;
+                    if (Known(title) || (!o.Refresh && skip.Contains("wiki:" + title))) continue;
                     if (skip.Contains(seasonKey)) continue; // only the entry list was needed this time
                     try
                     {
@@ -218,17 +278,19 @@ public static class DatabaseBuilder
                             if (!title.StartsWith(DateTime.Now.Year.ToString())) skip.Add("wiki:" + title);
                             else complete = false;
                         }
-                        else if (!wikiSources.Contains(WikiTitle(raceDay[0].Source) ?? ""))
+                        else if (WikiTitle(raceDay[0].Source) is { } source && !Known(source))
                         {
                             foreach (var r in raceDay)
                             {
                                 WikiSeasonImporter.FillCars(r, seasonCars);
                                 Add(r);
                             }
-                            wikiSources.Add(WikiTitle(raceDay[0].Source)!);
+                            wikiSources.Add(source);
+                            again.Remove(source);
                             got += raceDay.Count;
                         }
                         wikiSources.Add(title);
+                        again.Remove(title);
                     }
                     catch (OperationCanceledException) { throw; }
                     catch (Exception ex) { failures++; complete = false; log.Report($"  {title}: {ex.Message}"); }
@@ -307,7 +369,7 @@ public static class DatabaseBuilder
             {
                 using var doc = await ImportHttp.GetJsonAsync($"https://api.jolpi.ca/ergast/f1/{season.Key}.json?limit=100", ct);
                 var times = doc.RootElement.GetProperty("MRData").GetProperty("RaceTable").GetProperty("Races").EnumerateArray()
-                    .Where(x => x.Str("time") != null).ToDictionary(x => x.Str("round")!, x => x.Str("time")!);
+                    .Where(x => x.Str("time") != null && x.Str("round") != null).ToDictionary(x => x.Str("round")!, x => x.Str("time")!);
                 foreach (var (r, m) in season)
                     if (times.TryGetValue(m.Groups[2].Value, out var t)) { r.Time = t; fixedCount++; }
                 if (times.Count == 0) skip.Add("time:f1-" + season.Key); // no times that far back
@@ -322,7 +384,7 @@ public static class DatabaseBuilder
         foreach (var ev in WikipediaImporter.Events)
             foreach (var r in db.Rosters.Where(r => r.Year is { } && r.Id == RosterIds.Slugify($"{ev.Key}-{r.Year}")))
             {
-                if (r.UsualLocalTime == null && ev.UsualStart != null) { r.UsualLocalTime = ev.UsualStart(r.Year!.Value); fixedCount++; }
+                if (r.UsualLocalTime == null && ev.UsualStart?.Invoke(r.Year!.Value) is { } usual) { r.UsualLocalTime = usual; fixedCount++; }
                 if (r.Track != null && r.Track.Latitude == null && ev.Position is { } p) { r.Track.Latitude = p.Lat; r.Track.Longitude = p.Lon; }
                 if ((r.Date?.Length ?? 0) >= 10 || skip.Contains("date:" + r.Id) || r.Source?.Contains("/wiki/") != true) continue;
                 wikiDays.Add((r, Uri.UnescapeDataString(r.Source[(r.Source.LastIndexOf("/wiki/", StringComparison.Ordinal) + 6)..]).Replace('_', ' '), ev.RaceDay));
@@ -453,13 +515,14 @@ public static class LibraryScanner
 
         var trackRules = TrackMatcher.Rules(lib, ws.LoadRosters(), log);
 
-        File.WriteAllText(Path.Combine(ws.RostersFolder, CatalogFile),
+        AppData.WriteText(Path.Combine(ws.RostersFolder, CatalogFile),
             "// Written by a library scan of " + ws.ContentFolder.Replace('\\', '/') + ". It's redone automatically when your cars or tracks change.\n" +
-            JsonSerializer.Serialize(new ContentCatalog { Cars = rules, Tracks = trackRules }, RosterJson.Options), new UTF8Encoding(false));
-        File.WriteAllText(Path.Combine(ws.RostersFolder, StampFile), JsonSerializer.Serialize(CurrentStamp(ws), RosterJson.Options));
+            JsonSerializer.Serialize(new ContentCatalog { Cars = rules, Tracks = trackRules }, RosterJson.Options));
+        AppData.Save(Path.Combine(ws.RostersFolder, StampFile), CurrentStamp(ws));
         log.Report($"Matched {rules.Select(r => r.Model).Distinct().Count()} installed cars and {trackRules.Count} real circuits to your installed content.");
 
         // Rosters built from installed cars and their liveries (driver/number/team from ui_skin.json).
+        var written = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var group in lib.Cars.Where(c => c.Category != null).GroupBy(c => c.Category!))
         {
             var entries = new List<RosterEntry>();
@@ -487,9 +550,12 @@ public static class LibraryScanner
                 Notes = "No real event: pick a track in Assetto Corsa or on the server.",
                 Entries = entries.Take(maxCars).ToList(),
             };
-            File.WriteAllText(Path.Combine(ws.RostersFolder, roster.Id + ".json"),
-                JsonSerializer.Serialize(roster, RosterJson.Options), new UTF8Encoding(false));
+            AppData.Save(Path.Combine(ws.RostersFolder, roster.Id + ".json"), roster);
+            written.Add(roster.Id + ".json");
         }
+        // Grids of an earlier scan whose cars are gone.
+        foreach (var old in Directory.GetFiles(ws.RostersFolder, "installed-*.json").Where(f => !written.Contains(Path.GetFileName(f))))
+            try { File.Delete(old); } catch (Exception ex) { log.Report($"Couldn't remove {Path.GetFileName(old)}: {ex.Message}"); }
     }
 }
 
@@ -531,8 +597,8 @@ public static class ContentGetter
                 var file = await DownloadAsync(url, log, ct);
                 if (file != null)
                 {
-                    Report(ArchiveInstaller.Install(file, targets, o.Overwrite), log);
-                    File.Delete(file);
+                    Report(ArchiveInstaller.Install(file, targets, o.Overwrite, name: Path.GetFileNameWithoutExtension(new Uri(url).LocalPath)), log);
+                    try { File.Delete(file); } catch { /* temp file only */ }
                     continue;
                 }
             }
@@ -542,8 +608,8 @@ public static class ContentGetter
                 continue;
             }
             log.Report($"Opening download page: {label}");
-            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
-            opened++;
+            if (WebLinks.Open(url) is { } problem) log.Report(problem);
+            else opened++;
         }
 
         if (Left().Count == 0) { log.Report("Everything is installed."); return 0; }
@@ -579,12 +645,14 @@ public static class ContentGetter
 
     public static bool IsDirectArchive(string url)
     {
-        var path = url.Split('?')[0].ToLowerInvariant();
-        return ArchiveInstaller.ArchiveExtensions.Any(path.EndsWith);
+        if (!WebLinks.IsWeb(url)) return false;
+        var path = url.Split('?')[0];
+        return ArchiveInstaller.ArchiveExtensions.Any(x => path.EndsWith(x, StringComparison.OrdinalIgnoreCase));
     }
 
     private static async Task<string?> DownloadAsync(string url, IProgress<string> log, CancellationToken ct)
     {
+        string? file = null;
         try
         {
             using var response = await ImportHttp.Client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
@@ -593,15 +661,21 @@ public static class ContentGetter
                 log.Report($"Not a direct download (HTTP {(int)response.StatusCode}); opening it in the browser instead.");
                 return null;
             }
-            var file = Path.Combine(Path.GetTempPath(), "HistoricRoster-" + Guid.NewGuid().ToString("N")[..8] + Path.GetExtension(url.Split('?')[0]));
+            file = Path.Combine(Path.GetTempPath(), "HistoricRoster-" + Guid.NewGuid().ToString("N")[..8] + Path.GetExtension(url.Split('?')[0]));
             await using (var fs = File.Create(file)) await response.Content.CopyToAsync(fs, ct);
-            return file;
+            var done = file;
+            file = null;
+            return done;
         }
-        catch (OperationCanceledException) { throw; }
-        catch (Exception ex)
+        catch (Exception ex) when (!ct.IsCancellationRequested)
         {
-            log.Report($"Download failed: {ex.Message}");
+            log.Report($"Download failed: {(ex is OperationCanceledException ? "the site didn't answer in time" : ex.Message)}");
             return null;
+        }
+        finally
+        {
+            // Only half a download is left here.
+            if (file != null) try { File.Delete(file); } catch { /* temp file only */ }
         }
     }
 
@@ -629,10 +703,10 @@ public static class ChampionshipCatalog
         var (catalog, reports) = ChampionshipImporter.Import(files, ws.ContentFolder, races);
         foreach (var r in reports.Where(r => r.Year != null))
             log.Report($"{r.Name} [{r.Category ?? "?"} {r.Year}]: {r.SeatRules} seat rules, {r.DriversFound}/{r.Seats} drivers found, {r.TrackRules} track rules");
-        File.WriteAllText(Path.Combine(ws.RostersFolder, CatalogFile),
+        AppData.WriteText(Path.Combine(ws.RostersFolder, CatalogFile),
             "// Written by the championship import: exact car + livery per driver and season, and the championship's\n" +
             "// track for each real race. Import again after adding championships.\n" +
-            JsonSerializer.Serialize(catalog, RosterJson.Options), new UTF8Encoding(false));
+            JsonSerializer.Serialize(catalog, RosterJson.Options));
         log.Report($"Wrote {catalog.Cars.Count} seat rules and {catalog.Tracks.Count} track rules.");
         return reports;
     }

@@ -6,7 +6,7 @@ namespace HistoricRosterPlugin.Ai;
 
 /// <summary>
 /// The AI's part in updating the race database: the real F1 chassis of every entry ("Ferrari 312T3" instead of the
-/// API's "Ferrari 1978"). OpenAI and DeepSeek are asked separately and a chassis is only written where both name the
+/// API's "Ferrari 1978"). The services in use are asked separately and, with several, a chassis is only written where two name the
 /// same car, so one model's mistake never gets in. With only one service set up its answers are used as they are.
 /// Answers are kept in _ai_f1_chassis.json, so a refresh of the F1 results puts them back without asking again.
 /// </summary>
@@ -52,7 +52,7 @@ public static class AiDatabase
             if (cache.Seasons.TryGetValue(season.Key.ToString(), out var known))
                 changed += Apply(season, known);
 
-        var endpoints = new[] { settings.OpenAi, settings.DeepSeek, settings.Anthropic }.Where(e => e.Usable).ToList();
+        var endpoints = settings.CrossCheck();
         if (endpoints.Count == 0) return changed;
         var thisYear = DateTime.UtcNow.Year;
         var toAsk = seasons
@@ -62,7 +62,7 @@ public static class AiDatabase
         if (toAsk.Count == 0) return changed;
 
         log.Report($"AI: real F1 chassis for {toAsk.Count} season(s), asking {string.Join(" and ", endpoints.Select(e => $"{e.Name} ({e.Model})"))}" +
-                   (endpoints.Count > 1 ? "; a name is used when both give it or one confirms the other's." : "."));
+                   (endpoints.Count > 1 ? "; a name is used when two give it or one confirms another's." : "."));
 
         var agreedTotal = 0;
         var disagreed = 0;
@@ -79,7 +79,7 @@ public static class AiDatabase
                 {
                     try
                     {
-                        try { return Parse(await new AiClient(new[] { ep }).CompleteJsonAsync(prompt, ct)); }
+                        try { return Parse(await new AiClient(new[] { ep }) { WaitForLimits = true }.CompleteJsonAsync(prompt, ct)); }
                         catch (AiException) when (ep.Provider == AiProvider.OpenAI)
                         {
                             // From memory OpenAI sometimes won't answer and asks to look things up: let it.
@@ -95,7 +95,7 @@ public static class AiDatabase
                 }));
                 // All failed: asked again next update. One failed: the other's answer still goes to it for review.
                 if (answers.All(a => a == null)) { Interlocked.Increment(ref failed); return; }
-                var partial = answers.Any(a => a == null);
+                var partial = answers.Count(a => a != null) < Math.Min(2, endpoints.Count); // too few to compare
                 for (var i = 0; i < answers.Length; i++) answers[i] ??= new Dictionary<(string, string, int), string>();
 
                 // Same name from both: used. Otherwise each AI reviews the other's claims, and a claim the
@@ -107,8 +107,10 @@ public static class AiDatabase
                 {
                     var round = Round(r)!.Value;
                     var picks = answers.Select(a => Lookup(a!, round, e)).ToArray();
-                    if (picks.All(p => p != null) && picks.Skip(1).All(p => SameChassis(p!, picks[0]!, e.Team)))
-                        agreed[Key(round, e.Team, e.Driver)] = Clean(picks[0]!);
+                    // With one service its own answer; with more, a name at least two of them give (and no other two disagree).
+                    var given = picks.OfType<string>().ToList();
+                    var same = given.Select(p => (Name: p, Votes: given.Count(q => SameChassis(p, q, e.Team)))).OrderByDescending(p => p.Votes).FirstOrDefault();
+                    if (endpoints.Count > 1 && same.Votes >= 2) agreed[Key(round, e.Team, e.Driver)] = Clean(same.Name);
                     else if (picks.Any(p => p != null)) open.Add((r, round, e, picks));
                 }
                 var firstPass = agreed.Count;
@@ -119,7 +121,7 @@ public static class AiDatabase
                     // confirmed[i]: AI i's (team, chassis) claims the other AI confirmed, with the rounds confirmed.
                     var confirmed = await Task.WhenAll(endpoints.Select(async (_, i) =>
                     {
-                        var j = 1 - i;
+                        var j = (i + 1) % endpoints.Count;
                         var claims = open.Where(x => x.Picks[i] != null)
                             .Select(x => (Team: x.Entry.Team ?? "", Chassis: Clean(x.Picks[i]!), x.Round, x.Entry.Driver)).ToList();
                         if (claims.Count == 0) return new Dictionary<(string, string, string), HashSet<int>>();
@@ -155,10 +157,10 @@ public static class AiDatabase
                     changed += n;
                     agreedTotal += n;
                     disagreed += bad;
-                    // Done only when both answered and something came of it; otherwise asked again next update.
+                    // Done only when enough answered and something came of it; otherwise asked again next update.
                     if (season.Key < thisYear && !partial && n > 0) skip.Add("ai:f1-chassis-" + season.Key);
                     log.Report($"  F1 {season.Key}: {n} entries named" +
-                               (endpoints.Count > 1 && n > firstPass ? $" ({firstPass} same from both, {n - firstPass} confirmed on review)" : "") +
+                               (endpoints.Count > 1 && n > firstPass ? $" ({firstPass} same from two, {n - firstPass} confirmed on review)" : "") +
                                (bad > 0 ? $", {bad} left (the AIs disagree)" : "") + (missing > 0 ? $", {missing} not known" : ""));
                     foreach (var x in examples.Take(4)) log.Report("      " + x);
                     try { AppData.Save(cachePath, cache); } catch { /* only saves asking again */ }
@@ -271,7 +273,7 @@ public static class AiDatabase
             }
             catch (Exception ex) when (ex is not OperationCanceledException) { /* no web search here: plain answer below */ }
         }
-        o ??= await new AiClient(new[] { reviewer }).CompleteJsonAsync(new[] { AiMessage.System(system), AiMessage.User(s.ToString()) }, ct);
+        o ??= await new AiClient(new[] { reviewer }) { WaitForLimits = true }.CompleteJsonAsync(new[] { AiMessage.System(system), AiMessage.User(s.ToString()) }, ct);
 
         var result = new Dictionary<(string, string, string), HashSet<int>>();
         foreach (var c in (o["claims"] as JsonArray ?? new JsonArray()).OfType<JsonObject>())

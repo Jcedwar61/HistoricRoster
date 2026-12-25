@@ -9,6 +9,7 @@ using BCnEncoder.Shared;
 using BCnEncoder.Shared.ImageFiles;
 using Microsoft.Toolkit.HighPerformance;
 using HistoricRosterPlugin;
+using HistoricRosterPlugin.Ai;
 
 namespace HistoricRosterApp;
 
@@ -20,6 +21,8 @@ namespace HistoricRosterApp;
 /// "RaceNumber.dds"): the base livery's number found there is replaced. A number painted into the main livery texture
 /// stays as it is, because where it sits is different for every car. Generated liveries are new folders starting with
 /// "hr_"; the original livery is never changed.
+/// With an image painted by Gemini for a driver, that is the main paint texture instead of a recoloured copy, and the
+/// other textures take over its main colour.
 /// </summary>
 public static class LiveryGenerator
 {
@@ -35,9 +38,58 @@ public static class LiveryGenerator
 
     public record Result(List<string> Created, List<string> Notes);
 
+    /// <summary>A driver's main paint texture painted elsewhere (Gemini): which texture it replaces, the image, and how
+    /// the texture sat on what was sent.</summary>
+    public record Painted(string Texture, string ImagePath, GeminiImages.Canvas Canvas);
+
+    /// <summary>A livery's paint textures the program can write, the largest (normally the car's body) first.</summary>
+    public static List<(string Name, int Width, int Height)> PaintTextures(string content, string model, string skin)
+    {
+        var list = new List<(string Name, int Width, int Height)>();
+        foreach (var f in Directory.GetFiles(Path.Combine(content, "cars", model, "skins", skin)))
+        {
+            var stem = Path.GetFileNameWithoutExtension(f);
+            if (IsPreview(Path.GetFileName(f)) || NotPaint.IsMatch(stem) || NumberTexture.IsMatch(stem)) continue;
+            try
+            {
+                if (Image.Load(f) is { Width: >= 256, Height: >= 256 } img) list.Add((Path.GetFileName(f), img.Width, img.Height));
+            }
+            catch { /* unreadable: not offered */ }
+        }
+        return list.OrderByDescending(t => (long)t.Width * t.Height).ThenBy(t => t.Name, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    /// <summary>The texture as a PNG to give to Gemini, at most 2048 pixels wide or high, on a canvas of a shape Gemini can make.</summary>
+    public static GeminiImages.Canvas ExportTexture(string content, string model, string skin, string texture, string png)
+    {
+        var img = Image.Load(Path.Combine(content, "cars", model, "skins", skin, texture))
+                  ?? throw new InvalidOperationException($"{texture}: texture format not supported.");
+        var scale = Math.Min(1, 2048.0 / Math.Max(img.Width, img.Height));
+        int w = Math.Max(1, (int)Math.Round(img.Width * scale)), h = Math.Max(1, (int)Math.Round(img.Height * scale));
+        var small = PixelResize.Resize(Bytes(img.Pixels), img.Width, img.Height, 0, 0, img.Width, img.Height, w, h);
+        var canvas = GeminiImages.CanvasFor(w, h);
+        var full = new byte[canvas.Width * canvas.Height * 4];
+        Array.Fill(full, (byte)128);
+        for (var y = 0; y < h; y++) Array.Copy(small, y * w * 4, full, ((canvas.Y + y) * canvas.Width + canvas.X) * 4, w * 4);
+        // Opaque: AC keeps the paint's shine in the alpha channel, which would look like holes.
+        for (var i = 3; i < full.Length; i += 4) full[i] = 255;
+        WriteBitmap(png, full, canvas.Width, canvas.Height);
+        return canvas;
+    }
+
+    /// <summary>The size of an image file; throws when it can't be read.</summary>
+    public static (int Width, int Height) ImageSize(string path)
+    {
+        using var fs = File.OpenRead(path);
+        var frame = BitmapFrame.Create(fs, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None);
+        return (frame.PixelWidth, frame.PixelHeight);
+    }
+
     /// <param name="realHues">Optional: each driver's real livery colour (hue), e.g. from the AI; null entries get a colour of their own.</param>
+    /// <param name="painted">Optional: the drivers whose main texture was painted by Gemini.</param>
     public static Result Generate(string content, string model, string baseSkin, IReadOnlyList<RosterEntry> drivers,
-        IProgress<string> log, CancellationToken ct, IReadOnlyDictionary<string, double?>? realHues = null)
+        IProgress<string> log, CancellationToken ct, IReadOnlyDictionary<string, double?>? realHues = null,
+        IReadOnlyDictionary<RosterEntry, Painted>? painted = null)
     {
         var created = new List<string>();
         var notes = new List<string>();
@@ -75,7 +127,7 @@ public static class LiveryGenerator
 
         // The livery's main colour: the hue most of its coloured paint has.
         var main = paint.Where(p => !IsPreview(Path.GetFileName(p.Key))).OrderByDescending(p => p.Value.Pixels.Length).First().Value;
-        var (baseHue, colouredShare) = DominantHue(main);
+        var (baseHue, colouredShare) = DominantHue(main.Pixels);
         var neutralBase = colouredShare < 0.08; // white/grey/black car: paint the light parts instead
         log.Report($"Base livery {baseSkin}: {(neutralBase ? "mostly white/grey/black, the light parts are painted" : $"main colour hue {baseHue:0}°, recoloured")}.");
 
@@ -88,32 +140,63 @@ public static class LiveryGenerator
             ct.ThrowIfCancellationRequested();
             var e = drivers[i];
             var folder = FolderName(e);
+            // Two drivers can share a number and a surname (brothers, a car shared in turns).
+            for (var n = 2; created.Contains(folder, StringComparer.OrdinalIgnoreCase); n++) folder = $"{FolderName(e)}_{n}";
             var target = Path.Combine(skins, folder);
             log.Report($"Making a livery for {e.Driver}{(e.Number != null ? " #" + e.Number : "")} ({i + 1}/{drivers.Count}) ...");
-            if (Directory.Exists(target)) Directory.Delete(target, recursive: true);
-            Directory.CreateDirectory(target);
-
-            foreach (var f in files)
+            // The Gemini image, cut to the texture, with the texture's own alpha (the paint's shine).
+            string? paintedFile = null;
+            ColorRgba32[]? paintedPixels = null;
+            double? paintedHue = null;
+            if (painted?.GetValueOrDefault(e) is { } p)
             {
-                var name = Path.GetFileName(f);
-                if (name.Equals("ui_skin.json", StringComparison.OrdinalIgnoreCase)) continue;
-                var dest = Path.Combine(target, name);
-                if (paint.TryGetValue(f, out var img)) img.SaveRecolored(dest, baseHue, hues[i], neutralBase);
-                else if (numbers.TryGetValue(f, out var num))
-                {
-                    ColorRgba32[]? px = null;
-                    var why = string.IsNullOrWhiteSpace(e.Number) ? "no race number in the race information"
-                        : NumberPainter.Repaint(num.Pixels, num.Width, num.Height, e.Number.Trim().TrimStart('#'), baseNumber, out px);
-                    if (why == null) num.Save(dest, px!);
-                    else
-                    {
-                        File.Copy(f, dest, overwrite: true);
-                        notes.Add($"{folder}/{name}: number not painted ({why}), copied unchanged.");
-                    }
-                }
-                else File.Copy(f, dest, overwrite: true);
+                paintedFile = paint.Keys.FirstOrDefault(k => Path.GetFileName(k).Equals(p.Texture, StringComparison.OrdinalIgnoreCase))
+                              ?? throw new InvalidOperationException($"{baseSkin} has no texture {p.Texture}.");
+                paintedPixels = FitPainted(p, paint[paintedFile]);
+                var (hue, share) = DominantHue(paintedPixels);
+                if (share >= 0.08) paintedHue = hue;
             }
-            WriteUiSkin(target, e);
+            // Made next to the final folder and moved over when complete: stopping halfway leaves no half livery.
+            var making = target + ".hr-new";
+            if (Directory.Exists(making)) Directory.Delete(making, recursive: true);
+            Directory.CreateDirectory(making);
+            try
+            {
+                foreach (var f in files)
+                {
+                    var name = Path.GetFileName(f);
+                    if (name.Equals("ui_skin.json", StringComparison.OrdinalIgnoreCase)) continue;
+                    var dest = Path.Combine(making, name);
+                    if (f == paintedFile) paint[f].Save(dest, paintedPixels!);
+                    else if (paint.TryGetValue(f, out var img))
+                    {
+                        if (paintedFile == null) img.SaveRecolored(dest, baseHue, hues[i], neutralBase);
+                        else if (paintedHue is { } hue) img.SaveRecolored(dest, baseHue, hue, neutralBase);
+                        else File.Copy(f, dest, overwrite: true); // painted white, grey or black: nothing to match
+                    }
+                    else if (numbers.TryGetValue(f, out var num))
+                    {
+                        ColorRgba32[]? px = null;
+                        var why = string.IsNullOrWhiteSpace(e.Number) ? "no race number in the race information"
+                            : NumberPainter.Repaint(num.Pixels, num.Width, num.Height, e.Number.Trim().TrimStart('#'), baseNumber, out px);
+                        if (why == null) num.Save(dest, px!);
+                        else
+                        {
+                            File.Copy(f, dest, overwrite: true);
+                            notes.Add($"{folder}/{name}: number not painted ({why}), copied unchanged.");
+                        }
+                    }
+                    else File.Copy(f, dest, overwrite: true);
+                }
+                WriteUiSkin(making, e);
+                if (Directory.Exists(target)) Directory.Delete(target, recursive: true);
+                Directory.Move(making, target);
+            }
+            catch
+            {
+                try { Directory.Delete(making, recursive: true); } catch { /* leftover only */ }
+                throw;
+            }
             created.Add(folder);
         }
         ContentLibrary.Invalidate();
@@ -127,8 +210,7 @@ public static class LiveryGenerator
         {
             var path = Path.Combine(skinFolder, "ui_skin.json");
             if (!File.Exists(path)) return null;
-            using var doc = JsonDocument.Parse(File.ReadAllText(path), new JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip });
-            if (!doc.RootElement.TryGetProperty("number", out var n)) return null;
+            if (AcUiFile.Read(path) is not { ValueKind: JsonValueKind.Object } ui || !ui.TryGetProperty("number", out var n)) return null;
             var s = n.ValueKind == JsonValueKind.Number ? n.GetRawText() : n.ValueKind == JsonValueKind.String ? n.GetString() : null;
             return string.IsNullOrWhiteSpace(s) ? null : s.Trim().TrimStart('#');
         }
@@ -141,7 +223,7 @@ public static class LiveryGenerator
     /// <summary>"hr_12_queen": generated, the number, the surname.</summary>
     public static string FolderName(RosterEntry e)
     {
-        var surname = e.Driver.Split('/')[0].Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries).LastOrDefault() ?? "driver";
+        var surname = DriverNames.Surname(e.Driver.Split('/')[0]) is { Length: > 0 } name ? name : "driver";
         var slug = RosterIds.Slugify($"{e.Number} {surname}").Replace('-', '_');
         return Liveries.GeneratedPrefix + slug;
     }
@@ -172,15 +254,44 @@ public static class LiveryGenerator
         return hues;
     }
 
-    private static (double Hue, double ColouredShare) DominantHue(Image img)
+    private static ColorRgba32[] FitPainted(Painted p, Image texture)
+    {
+        var img = Image.Load(p.ImagePath) ?? throw new InvalidOperationException($"{Path.GetFileName(p.ImagePath)}: not an image the program can read.");
+        if (GeminiImages.ShapeProblem(p.Canvas, img.Width, img.Height) is { } problem) throw new InvalidOperationException(problem);
+        double sx = (double)img.Width / p.Canvas.Width, sy = (double)img.Height / p.Canvas.Height;
+        var raw = PixelResize.Resize(Bytes(img.Pixels), img.Width, img.Height, p.Canvas.X * sx, p.Canvas.Y * sy,
+            p.Canvas.TextureWidth * sx, p.Canvas.TextureHeight * sy, texture.Width, texture.Height);
+        var px = new ColorRgba32[texture.Pixels.Length];
+        for (int i = 0, j = 0; i < px.Length; i++, j += 4) px[i] = new ColorRgba32(raw[j + 2], raw[j + 1], raw[j], texture.Pixels[i].a);
+        return px;
+    }
+
+    /// <summary>Pixels as Windows keeps them: blue, green, red, alpha.</summary>
+    private static byte[] Bytes(ColorRgba32[] px)
+    {
+        var raw = new byte[px.Length * 4];
+        for (int i = 0, j = 0; i < px.Length; i++, j += 4) { raw[j] = px[i].b; raw[j + 1] = px[i].g; raw[j + 2] = px[i].r; raw[j + 3] = px[i].a; }
+        return raw;
+    }
+
+    private static void WriteBitmap(string path, byte[] bgra, int width, int height)
+    {
+        var bmp = BitmapSource.Create(width, height, 96, 96, PixelFormats.Bgra32, null, bgra, width * 4);
+        BitmapEncoder encoder = path.EndsWith(".png", StringComparison.OrdinalIgnoreCase)
+            ? new PngBitmapEncoder()
+            : new JpegBitmapEncoder { QualityLevel = 92 };
+        encoder.Frames.Add(BitmapFrame.Create(bmp));
+        using var fs = File.Create(path);
+        encoder.Save(fs);
+    }
+
+    private static (double Hue, double ColouredShare) DominantHue(ColorRgba32[] px)
     {
         var bins = new double[36];
         long coloured = 0, sampled = 0;
-        var px = img.Pixels;
         for (var i = 0; i < px.Length; i += 7)
         {
             var p = px[i];
-            if (p.a < 32) continue;
             sampled++;
             Rgb2Hsv(p.r, p.g, p.b, out var h, out var s, out var v);
             if (s < 0.25 || v < 0.12) continue;
@@ -265,7 +376,7 @@ public static class LiveryGenerator
                 img.Span.CopyTo(pixels);
                 return new Image { Pixels = pixels, Width = img.Width, Height = img.Height, DdsFormat = fmt, HadMips = dds.header.dwMipMapCount > 1 };
             }
-            if (ext is ".png" or ".jpg" or ".jpeg")
+            if (ext is ".png" or ".jpg" or ".jpeg" or ".jfif" or ".webp")
             {
                 BitmapSource src;
                 using (var fs = File.OpenRead(path))
@@ -311,15 +422,7 @@ public static class LiveryGenerator
                 return;
             }
 
-            var raw = new byte[px.Length * 4];
-            for (int i = 0, j = 0; i < px.Length; i++, j += 4) { raw[j] = px[i].b; raw[j + 1] = px[i].g; raw[j + 2] = px[i].r; raw[j + 3] = px[i].a; }
-            var bmp = BitmapSource.Create(Width, Height, 96, 96, PixelFormats.Bgra32, null, raw, Width * 4);
-            BitmapEncoder encoder = path.EndsWith(".png", StringComparison.OrdinalIgnoreCase)
-                ? new PngBitmapEncoder()
-                : new JpegBitmapEncoder { QualityLevel = 92 };
-            encoder.Frames.Add(BitmapFrame.Create(bmp));
-            using var fs = File.Create(path);
-            encoder.Save(fs);
+            WriteBitmap(path, Bytes(px), Width, Height);
         }
     }
 }

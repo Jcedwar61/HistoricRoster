@@ -20,67 +20,121 @@ public static class ArchiveInstaller
     /// The car folder that loose liveries in the archive belong to (a pack of bare livery folders, without the
     /// content\cars\&lt;car&gt;\skins path). Liveries inside a cars\&lt;car&gt;\skins path always go to that car.
     /// </param>
-    public static Result Install(string archive, IReadOnlyList<string> contentFolders, bool overwrite, string? liveryCar = null)
+    /// <param name="name">The mod's name when the archive has a temporary file name (a direct download).</param>
+    public static Result Install(string archive, IReadOnlyList<string> contentFolders, bool overwrite, string? liveryCar = null, string? name = null)
     {
         var cars = new List<string>();
         var tracks = new List<string>();
         var skins = new List<string>();
         var skipped = new List<string>();
         var temp = Path.Combine(Path.GetTempPath(), "RosterTool-" + Guid.NewGuid().ToString("N")[..8]);
+        name = string.IsNullOrWhiteSpace(name) ? Path.GetFileNameWithoutExtension(archive) : name;
+        string? error;
         try
         {
-            var error = Extract(archive, temp);
+            error = Extract(archive, temp);
             if (error != null) return new Result(cars, tracks, skipped, error, skins);
 
             foreach (var (kind, dir) in FindContent(temp))
             {
-                var name = Path.GetFileName(dir);
+                var folder = NameOf(kind, dir, temp, name);
+                var installed = false;
                 foreach (var content in contentFolders)
                 {
-                    var target = Path.Combine(content, kind, name);
+                    var target = Path.Combine(content, kind, folder);
                     if (Directory.Exists(target) && !overwrite)
                     {
                         // The car is already installed: still add the liveries the archive has that you don't.
-                        if (kind == "cars") skins.AddRange(MergeSkins(Path.Combine(dir, "skins"), Path.Combine(target, "skins"), name));
-                        skipped.Add($"{kind}/{name} (already in {content})");
+                        if (kind == "cars") MergeSkins(Path.Combine(dir, "skins"), Path.Combine(target, "skins"), folder, skins);
+                        skipped.Add($"{kind}/{folder} (already in {content})");
                         continue;
                     }
-                    if (Directory.Exists(target)) Directory.Delete(target, recursive: true);
-                    CopyDirectory(dir, target);
+                    Replace(dir, target);
+                    installed = true;
                 }
-                (kind == "cars" ? cars : tracks).Add(name);
+                if (installed) (kind == "cars" ? cars : tracks).Add(folder);
             }
 
             // Livery packs: skin folders of cars that aren't in the archive themselves.
             foreach (var (car, skinDir) in FindSkins(temp, liveryCar))
             {
+                var livery = SamePath(skinDir, temp) ? name : Path.GetFileName(skinDir);
                 var installedSomewhere = false;
                 foreach (var content in contentFolders)
                 {
                     var carDir = Path.Combine(content, "cars", car);
                     if (!Directory.Exists(carDir)) continue;
                     installedSomewhere = true;
-                    var target = Path.Combine(carDir, "skins", Path.GetFileName(skinDir));
-                    if (Directory.Exists(target) && !overwrite) { skipped.Add($"livery {car}/{Path.GetFileName(skinDir)} (already installed)"); continue; }
-                    CopyDirectory(skinDir, target);
-                    skins.Add($"{car}/{Path.GetFileName(skinDir)}");
+                    var target = Path.Combine(carDir, "skins", livery);
+                    if (Directory.Exists(target) && !overwrite) { skipped.Add($"livery {car}/{livery} (already installed)"); continue; }
+                    Replace(skinDir, target);
+                    skins.Add($"{car}/{livery}");
                 }
-                if (!installedSomewhere) skipped.Add($"livery {car}/{Path.GetFileName(skinDir)} (car {car} isn't installed)");
+                if (!installedSomewhere) skipped.Add($"livery {car}/{livery} (car {car} isn't installed)");
             }
 
-            skins = skins.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-            if (skins.Count > 0) ContentLibrary.Invalidate();
-            return new Result(cars, tracks, skipped,
-                cars.Count + tracks.Count + skins.Count == 0 && skipped.Count == 0 ? "No car, track or livery found in the archive." : null, skins);
+            error = cars.Count + tracks.Count + skins.Count == 0 && skipped.Count == 0 ? "No car, track or livery found in the archive." : null;
         }
-        catch (Exception ex)
-        {
-            return new Result(cars, tracks, skipped, ex.Message);
-        }
+        catch (Exception ex) { error = ex.Message; }
         finally
         {
             try { if (Directory.Exists(temp)) Directory.Delete(temp, recursive: true); } catch { /* temp cleanup only */ }
         }
+
+        // Also after an error: what was installed before it is there.
+        if (cars.Count + tracks.Count + skins.Count > 0) ContentLibrary.Invalidate();
+        return new Result(cars, tracks, skipped, error, skins.Distinct(StringComparer.OrdinalIgnoreCase).ToList());
+    }
+
+    private static bool SamePath(string a, string b)
+        => string.Equals(Path.GetFullPath(a).TrimEnd('/', '\\'), Path.GetFullPath(b).TrimEnd('/', '\\'), StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The content folder's name. An archive with the car's or track's own files at its top level has no folder to take
+    /// it from: then it's the sound bank's name for a car (AC requires it to be the folder's), a track's only model, or
+    /// the archive's name.
+    /// </summary>
+    private static string NameOf(string kind, string dir, string root, string archiveName)
+    {
+        if (!SamePath(dir, root)) return Path.GetFileName(dir);
+        var files = kind == "cars"
+            ? Directory.Exists(Path.Combine(dir, "sfx")) ? Directory.GetFiles(Path.Combine(dir, "sfx"), "*.bank") : Array.Empty<string>()
+            : Directory.GetFiles(dir, "*.kn5");
+        var name = files.Length == 1 ? Path.GetFileNameWithoutExtension(files[0]) : archiveName;
+        name = string.Concat(name.Split(Path.GetInvalidFileNameChars())).Trim(' ', '.');
+        return name.Length > 0 ? name : throw new InvalidOperationException("The archive doesn't say which folder it belongs in.");
+    }
+
+    /// <summary>
+    /// Copies a folder to its place through a temporary folder next to it, so a full disk or a locked file never leaves
+    /// half a car that counts as installed, nor loses the one that was there.
+    /// </summary>
+    private static void Replace(string source, string target)
+    {
+        var incoming = target + ".hr-new";
+        var old = target + ".hr-old";
+        try
+        {
+            if (Directory.Exists(incoming)) Directory.Delete(incoming, recursive: true);
+            CopyDirectory(source, incoming);
+            if (Directory.Exists(target))
+            {
+                if (Directory.Exists(old)) Directory.Delete(old, recursive: true);
+                Directory.Move(target, old);
+            }
+            try { Directory.Move(incoming, target); }
+            catch
+            {
+                if (Directory.Exists(old) && !Directory.Exists(target)) Directory.Move(old, target);
+                throw;
+            }
+        }
+        catch
+        {
+            try { if (Directory.Exists(incoming)) Directory.Delete(incoming, recursive: true); } catch { /* leftover only */ }
+            throw;
+        }
+        try { if (Directory.Exists(old)) Directory.Delete(old, recursive: true); } catch { /* leftover only */ }
     }
 
     private static string? Extract(string archive, string target)
@@ -94,20 +148,38 @@ public static class ArchiveInstaller
         }
 
         var sevenZip = FindSevenZip();
-        if (sevenZip == null)
-            return "Needs 7-Zip to open .7z/.rar files (https://www.7-zip.org). Or drag the archive onto Content Manager.";
+        return sevenZip == null
+            ? "Needs 7-Zip to open .7z/.rar files (https://www.7-zip.org). Or drag the archive onto Content Manager."
+            : RunSevenZip(sevenZip, archive, target, TimeSpan.FromMinutes(10));
+    }
 
+    internal static string? RunSevenZip(string sevenZip, string archive, string target, TimeSpan timeout)
+    {
         var psi = new ProcessStartInfo(sevenZip)
         {
             UseShellExecute = false,
+            RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             CreateNoWindow = true,
         };
         foreach (var arg in new[] { "x", archive, "-o" + target, "-y", "-bso0", "-bsp0" }) psi.ArgumentList.Add(arg);
         using var p = Process.Start(psi)!;
-        p.WaitForExit(10 * 60 * 1000);
-        return p.ExitCode == 0 ? null : $"7-Zip failed: {p.StandardError.ReadToEnd().Trim()}";
+        // Both pipes are read while it runs (a full pipe would stop it), and a password question gets no answer
+        // instead of waiting for one.
+        p.StandardInput.Close();
+        var output = p.StandardOutput.ReadToEndAsync();
+        var errors = p.StandardError.ReadToEndAsync();
+        if (!p.WaitForExit((int)timeout.TotalMilliseconds))
+        {
+            try { p.Kill(entireProcessTree: true); p.WaitForExit(5000); } catch { /* already gone */ }
+            return $"7-Zip took longer than {timeout.TotalMinutes:0} minutes, so it was stopped.";
+        }
+        if (p.ExitCode == 0) return null;
+        var text = $"{errors.GetAwaiter().GetResult()} {output.GetAwaiter().GetResult()}".Trim();
+        return text.Contains("password", StringComparison.OrdinalIgnoreCase)
+            ? "The archive has a password: extract it yourself, or drag it onto Content Manager."
+            : $"7-Zip failed: {text}";
     }
 
     private static string? FindSevenZip()
@@ -147,33 +219,39 @@ public static class ArchiveInstaller
     /// </summary>
     public static IEnumerable<(string Car, string SkinDir)> FindSkins(string root, string? liveryCar)
     {
-        var cars = FindContent(root).Where(c => c.Kind == "cars").Select(c => Path.GetFullPath(c.Dir)).ToList();
+        var content = FindContent(root).Select(c => Path.GetFullPath(c.Dir)).ToList();
+        if (content.Any(c => SamePath(c, root))) yield break; // the archive is one car or track
+        // The livery's files on their own, without a folder.
+        if (liveryCar != null && IsSkin(root) && !Directory.EnumerateDirectories(root).Any()) { yield return (liveryCar, root); yield break; }
         foreach (var dir in Directory.EnumerateDirectories(root, "*", SearchOption.AllDirectories))
         {
             var full = Path.GetFullPath(dir);
-            if (cars.Any(c => full.StartsWith(c + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))) continue;
+            if (content.Any(c => full.StartsWith(c + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))) continue;
             if (!IsSkin(dir)) continue;
             var parent = Path.GetDirectoryName(dir)!;
             if (Path.GetFileName(parent).Equals("skins", StringComparison.OrdinalIgnoreCase))
-                yield return (Path.GetFileName(Path.GetDirectoryName(parent)!), dir);
+            {
+                // skins\<livery> at the top level doesn't say which car it is for.
+                var car = Path.GetDirectoryName(parent)!;
+                if (!SamePath(car, root)) yield return (Path.GetFileName(car), dir);
+                else if (liveryCar != null) yield return (liveryCar, dir);
+            }
             else if (liveryCar != null && !IsSkin(parent))
                 yield return (liveryCar, dir);
         }
     }
 
     /// <summary>Copies the liveries of an archive's car that the installed car doesn't have yet.</summary>
-    private static List<string> MergeSkins(string fromSkins, string toSkins, string car)
+    private static void MergeSkins(string fromSkins, string toSkins, string car, List<string> added)
     {
-        var added = new List<string>();
-        if (!Directory.Exists(fromSkins)) return added;
+        if (!Directory.Exists(fromSkins)) return;
         foreach (var skin in Directory.EnumerateDirectories(fromSkins))
         {
             var target = Path.Combine(toSkins, Path.GetFileName(skin));
             if (Directory.Exists(target)) continue;
-            CopyDirectory(skin, target);
+            Replace(skin, target);
             added.Add($"{car}/{Path.GetFileName(skin)}");
         }
-        return added;
     }
 
     private static bool IsCar(string dir)

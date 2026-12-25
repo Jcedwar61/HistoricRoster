@@ -17,11 +17,27 @@ internal static class ImportHttp
         return client;
     }
 
+    /// <summary>
+    /// HttpClient reports its own timeout as a cancellation, which callers take for the user stopping the work: one slow
+    /// answer would end a whole database update. A timeout is tried once more, then it's an error like any other.
+    /// </summary>
+    private static async Task<HttpResponseMessage> GetAsync(string url, CancellationToken ct)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try { return await Client.GetAsync(url, ct); }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                if (attempt >= 2) throw new TimeoutException($"{new Uri(url).Host} didn't answer in time.");
+            }
+        }
+    }
+
     public static async Task<JsonDocument> GetJsonAsync(string url, CancellationToken ct)
     {
         for (var attempt = 1; ; attempt++)
         {
-            using var response = await Client.GetAsync(url, ct);
+            using var response = await GetAsync(url, ct);
             // Rate limited: wait as asked (or a few seconds) and retry.
             if ((int)response.StatusCode == 429 && attempt <= 5)
             {
@@ -43,7 +59,7 @@ internal static class ImportHttp
     {
         for (var attempt = 1; ; attempt++)
         {
-            using var response = await Client.GetAsync(url, ct);
+            using var response = await GetAsync(url, ct);
             if ((int)response.StatusCode == 429 && attempt <= 5)
             {
                 var wait = response.Headers.RetryAfter?.Delta ?? TimeSpan.FromSeconds(5 * attempt);

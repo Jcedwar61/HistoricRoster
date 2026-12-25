@@ -20,8 +20,24 @@ public static class AppData
 
     public static void Save<T>(string path, T value)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.WriteAllText(path, JsonSerializer.Serialize(value, RosterJson.Options));
+        WriteText(path, JsonSerializer.Serialize(value, RosterJson.Options));
+    }
+
+    /// <summary>Writes the file next to the old one and moves it over, so a crash halfway never leaves half a file.</summary>
+    public static void WriteText(string path, string text)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+        var tmp = $"{path}.{Environment.ProcessId}.tmp";
+        try
+        {
+            File.WriteAllText(tmp, text);
+            File.Move(tmp, path, overwrite: true);
+        }
+        catch
+        {
+            try { File.Delete(tmp); } catch { /* leftover only */ }
+            throw;
+        }
     }
 }
 

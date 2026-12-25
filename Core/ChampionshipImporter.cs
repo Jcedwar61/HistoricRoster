@@ -129,7 +129,7 @@ public static class ChampionshipImporter
 
             // Category: what most of its cars are.
             var category = champ.Seats
-                .Select(s => lib?.Cars.FirstOrDefault(c => c.Folder.Equals(s.Car, StringComparison.OrdinalIgnoreCase)) is { } info
+                .Select(s => lib?.Car(s.Car) is { } info
                     ? info.Category
                     : ContentLibrary.Classify(s.Car, null, Array.Empty<string>(), null, champ.Year, s.Car))
                 .Where(c => c != null)
@@ -137,7 +137,7 @@ public static class ChampionshipImporter
 
             // Season: from the championship name, else the cars' year.
             var year = champ.Year ?? champ.Seats
-                .Select(s => lib?.Cars.FirstOrDefault(c => c.Folder.Equals(s.Car, StringComparison.OrdinalIgnoreCase))?.Year)
+                .Select(s => lib?.Car(s.Car)?.Year)
                 .Where(y => y != null).GroupBy(y => y).OrderByDescending(g => g.Count()).Select(g => g.Key).FirstOrDefault();
 
             if (year == null)

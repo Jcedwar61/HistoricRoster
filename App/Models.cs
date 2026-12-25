@@ -23,6 +23,9 @@ public class RaceItem : Observable
     public string Category => Roster.Category ?? "";
     public int Year => Roster.Year ?? 0;
     public string Subtitle => $"{Roster.Category} · {Roster.Track?.Name}";
+    private string? _searchText;
+    /// <summary>What the search box looks in, already without accents and capitals.</summary>
+    public string SearchText => _searchText ??= TextFold.Fold($"{Name} {Category} {Year} {Roster.Track?.Name} {Roster.Series}");
 
     private int _ready = -1, _total, _standIns;
     private bool _trackReady;
@@ -201,7 +204,7 @@ public class AppSettings
     public bool SimCastContext { get; set; } = true;
     /// <summary>Start SimCast with each race (when it isn't open already).</summary>
     public bool StartSimCast { get; set; }
-    /// <summary>OpenAI / DeepSeek: keys (encrypted), models and which features use them.</summary>
+    /// <summary>The AI services: keys (encrypted), models and which features use them.</summary>
     public AiSettings Ai { get; set; } = new();
     /// <summary>Main window size and position, so it reopens where it was left.</summary>
     public double WindowWidth { get; set; } = 1400;
@@ -236,8 +239,8 @@ public class AppSettings
     {
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
-            File.WriteAllText(FilePath, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
+            // Through a temporary file: a crash halfway must not lose the settings and keys.
+            AppData.WriteText(FilePath, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
         }
         catch { /* settings are a convenience */ }
     }

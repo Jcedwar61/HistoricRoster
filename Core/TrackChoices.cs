@@ -9,7 +9,7 @@ namespace HistoricRosterPlugin;
 /// </summary>
 public static class TrackChoices
 {
-    public const string FileName = "content_catalog.0-my-choices.json";
+    public const string FileName = ContentResolver.ChoicesFileName;
 
     public static string PathIn(Workspace ws) => Path.Combine(ws.RostersFolder, FileName);
 

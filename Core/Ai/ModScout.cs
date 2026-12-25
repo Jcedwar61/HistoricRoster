@@ -28,7 +28,7 @@ public record ModOptions(ModRequest Request, IReadOnlyList<ModOption> Options, I
 
 /// <summary>
 /// Finds the best Assetto Corsa mods for a missing real car or track online. OpenAI searches the web (Responses API,
-/// web_search tool); DeepSeek answers from what it knows. The answers are merged, every link is checked, and an option
+/// web_search tool); the others answer from what they know. The answers are merged, every link is checked, and an option
 /// whose link is dead or unknown points to a search for its name instead, so no made-up link is shown.
 /// </summary>
 public static class ModScout
@@ -42,7 +42,7 @@ public static class ModScout
         return c;
     }
 
-    /// <param name="endpoints">Usable OpenAI / DeepSeek connections; each is asked (at the same time).</param>
+    /// <param name="endpoints">The connections to ask; each is asked (at the same time).</param>
     /// <param name="searchUrl">A mod-site search page for a name (used when an option has no working link).</param>
     public static async Task<ModOptions> FindAsync(IReadOnlyList<AiEndpoint> endpoints, ModRequest r, Func<string, string> searchUrl,
         CancellationToken ct = default)
@@ -196,8 +196,10 @@ public static class ModScout
     }
 
     private static bool IsWellKnownSite(string url)
-        => Uri.TryCreate(url, UriKind.Absolute, out var u) && (u.Host.EndsWith("overtake.gg") || u.Host.EndsWith("racedepartment.com")
-            || u.Host.EndsWith("assettocorsa.club") || u.Host.EndsWith("store.steampowered.com"));
+        // The site itself or a subdomain, not "notovertake.gg".
+        => Uri.TryCreate(url, UriKind.Absolute, out var u)
+           && new[] { "overtake.gg", "racedepartment.com", "assettocorsa.club", "store.steampowered.com" }
+               .Any(s => u.Host.Equals(s, StringComparison.OrdinalIgnoreCase) || u.Host.EndsWith("." + s, StringComparison.OrdinalIgnoreCase));
 
     private static bool SameUrl(string a, string b)
         => Norm(a).Equals(Norm(b), StringComparison.OrdinalIgnoreCase);
@@ -205,9 +207,13 @@ public static class ModScout
     private static string Norm(string url)
     {
         var s = url.Split('#')[0];
-        // Citations carry ?utm_source=openai.
+        // Citations carry ?utm_source=openai; the rest of the query can be the page (?id=123).
         var q = s.IndexOf('?');
-        if (q >= 0 && s[q..].Contains("utm_", StringComparison.OrdinalIgnoreCase)) s = s[..q];
+        if (q >= 0)
+        {
+            var kept = s[(q + 1)..].Split('&').Where(p => p.Length > 0 && !p.StartsWith("utm_", StringComparison.OrdinalIgnoreCase)).ToList();
+            s = s[..q] + (kept.Count > 0 ? "?" + string.Join('&', kept) : "");
+        }
         s = s.Replace("https://", "").Replace("http://", "").Replace("www.", "");
         return s.TrimEnd('/');
     }

@@ -1,5 +1,3 @@
-using System.Diagnostics;
-
 namespace HistoricRosterPlugin;
 
 /// <summary>One installed car in a race and the drivers in it that don't have a livery of their own.</summary>
@@ -19,7 +17,7 @@ public static class Liveries
         var list = new List<LiveryNeed>();
         foreach (var g in cars.GroupBy(x => x.Model, StringComparer.OrdinalIgnoreCase))
         {
-            var info = library.Cars.FirstOrDefault(c => c.Folder.Equals(g.Key, StringComparison.OrdinalIgnoreCase));
+            var info = library.Car(g.Key);
             if (info == null) continue;
             var without = g.Select(x => x.Car.Entry).Where(e => library.OwnSkin(g.Key, e) == null).ToList();
             if (without.Count > 0) list.Add(new LiveryNeed(g.Key, info.Name, info.Year ?? year, without, g.Count()));
@@ -48,7 +46,7 @@ public static class Liveries
         {
             var source = Sources(resolver, need, roster).First();
             log.Report($"Opening a livery search for the {need.CarName} ({need.Without.Count} driver(s) without their own livery): {source.Name}");
-            Process.Start(new ProcessStartInfo(source.Url) { UseShellExecute = true });
+            if (WebLinks.Open(source.Url) is { } problem) log.Report(problem);
         }
         var target = needs.Count == 1 ? needs[0].Model : null;
         log.Report($"Download the livery packs in your browser. Watching {downloads} for {watchMinutes} min; they are installed as they arrive.");

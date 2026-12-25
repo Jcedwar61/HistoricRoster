@@ -1,7 +1,11 @@
 # Historic Roster: User Guide
 
-Recreate real races from 1996 to today in Assetto Corsa: F1, GT1, LMP1, GT3 and NASCAR.
+Recreate real races in Assetto Corsa: F1, NASCAR, IMSA, WEC and Le Mans, IndyCar and CART, DTM,
+Supercars and the classic endurance races.
 Real grids, real cars, real tracks.
+
+**Download:** get `HistoricRosterSetup.exe` from the
+[latest release](https://github.com/Jcedwar61/HistoricRoster/releases/latest) (Windows, 64-bit).
 
 **Start here: the Historic Roster program.** Run `HistoricRosterSetup.exe` to install it (no
 administrator rights needed), open **Historic Roster** from the Start menu or desktop, pick a real
@@ -9,11 +13,20 @@ race, check the whole setup, and press **Start race**. See
 [The Historic Roster program](#the-historic-roster-program) below. The rest of this guide covers
 hosting online, the command line, and the details.
 
+![A race selected in Historic Roster: track preview, race settings and the Start race button](docs/screenshots/race-setup.png)
+
+![The race list: every real race, with how many of its cars you have installed](docs/screenshots/race-list.png)
+
+**Building it yourself:** install the .NET 8 SDK and [NSIS 3](https://nsis.sourceforge.io), put the race
+database at `rosters/historic_rosters_db.json` (made with RosterTool), then run
+`installer/build.ps1`. It writes `dist/HistoricRosterSetup.exe`.
+
 Contents:
 
 - The Historic Roster program
-- AI help (OpenAI and DeepSeek)
-- The grid, the Safety Car and the AI: all built in
+- AI help, with free services (Google Gemini, Groq, OpenRouter, Z.ai) or paid ones (OpenAI, DeepSeek, Claude)
+- Live commentary with SimCast
+- The grid and the Safety Car: all built in
 
 1. What it does
 2. The parts
@@ -84,7 +97,15 @@ installed and that have real cars or stand-ins. Each race shows how many of its 
     car a team-mate drives in this race if you have it, else the installed car closest in year (so
     the field runs at one pace: a 2017 car is no stand-in for a 1982 one), preferring the same make
     or team within about a decade, with that driver's livery when the car has one. Team-mates share a
-    stand-in. The real car stays in the missing list with its download link.
+    stand-in. The real car stays in the missing list with its download link. Classes recognised: F1,
+    Formula, IndyCar (CART, Champ Car, IRL), NASCAR, Supercars, DTM, Group C / GTP, Sportscar
+    (1950s-80s prototypes and GTs), LMP1, LMP2, Hypercar, GT1, GTE, GT3 and GT4; Kunos cars count with
+    the season they raced.
+  - *Cars and tracks in another Assetto Corsa install* on this PC (a second Steam library, an old
+    copy) count as installed: each one your main install doesn't have is linked into its `content`
+    folder (a junction: nothing is copied, removing it leaves the other install untouched). New ones
+    are picked up automatically whenever the program, RosterTool or the server plugin reads your
+    cars and tracks, so a car you add to the other install is in the next race without a restart.
 - **Starting grid:** every car with its livery picture, number, driver, team, the real car and its
   AC folder, the livery folder, the driver's real result and AI level. Your car is highlighted;
   stand-ins are marked. Real cars with no possible stand-in are listed at the bottom as left out.
@@ -92,7 +113,9 @@ installed and that have real cars or stand-ins. Each race shows how many of its 
   **Liveries** bar above the starting grid says how many. Its buttons:
   - **Find liveries online** opens a livery search for each of those cars. Livery packs you download are installed
     straight into the right car, whether the pack has the `content\cars\<car>\skins` folders or just bare livery folders.
-  - **Generate liveries** makes one for each driver without one: a copy of an installed livery of that car, repainted
+  - **Paint with Gemini** has Google Gemini paint each driver's real livery on the texture of the car you have, for free
+    in the Gemini app: see [Liveries painted by Gemini](#liveries-painted-by-gemini).
+  - **Recolour quickly** makes one for each driver without one, on your PC in seconds: a copy of an installed livery of that car, repainted
     in a colour of its own (black, white, grey and logos stay as they are), with the driver's name, number, team and
     nationality. The driver's race number from the race information is painted on the car's race-number textures
     (number panels, plates and decal sheets such as `numberplate.dds` or `RaceNumber.dds`), replacing the original
@@ -129,7 +152,7 @@ installed and that have real cars or stand-ins. Each race shows how many of its 
   round to join: earlier rounds count with their real results. **Set up next round** opens the
   next race in your seat. When it's done, your finishing order replaces the real one in the
   standings (the AI drivers keep their real names, so your race scores everyone). Points follow
-  the season's own era (for example 10-8-6-5-4-3-2-1 in F1 from 2003 to 2009); sprint, stage and
+  the season's own era (for example 10-8-6-5-4-3-2-1 in F1 from 2003 to 2009, and 55 for a NASCAR win since 2026); sprint, stage and
   fastest-lap points aren't counted. **Abandon season** deletes it.
 - **Last result** shows your last race next to the real result.
 - **Update race database** downloads newly run races (and, for F1, the real start time and
@@ -146,15 +169,57 @@ finishing position against your driver's real result, and every driver's places 
 lost. This works for races started here and from Content Manager presets made here.
 
 The **Activity** bar at the bottom shows progress and a log. Problems are written to
-`%APPDATA%\HistoricRoster\error.log`.
+`%APPDATA%\HistoricRoster\error.log`. **Problems only** shows just the errors and warnings, and **Copy** copies the log for a bug report.
 
-## AI help (OpenAI and DeepSeek)
+**Keyboard and small conveniences.** Ctrl+F jumps to the search box, and Down from it moves into the race list. Enter on a race opens its setup with the laps box ready to edit. Ctrl+S writes the race to Assetto Corsa, the same as **Write to Assetto Corsa**. **Undo** (in the action bar under the setup) reverts the last seat change or car pick in the open race. Each active filter shows as a chip above the list; click a chip to remove that filter. The window's size and position, and the last race you had open, are remembered.
 
-Optional. Add an API key in **AI settings** (top bar): an OpenAI key, a DeepSeek key, or both. Pick the
-model (**List models** shows what your account offers, **Test** checks the key) and which service to use
-first; with *If it fails or has no key, use the other service* on, a failed request goes to the other one.
-Keys are stored encrypted for your Windows user in `settings.json`; the `OPENAI_API_KEY` and
-`DEEPSEEK_API_KEY` environment variables work too. Any OpenAI-compatible address can be set under *Address*.
+## Liveries painted by Gemini
+
+**Paint with Gemini** in the **Liveries** bar opens a window with the race's drivers who have no livery of their own.
+It's free with a Google account; no key is needed. For each driver:
+
+1. **Open Gemini** opens the Gemini app in your browser. A new chat for each driver works best.
+2. **Copy texture**, then paste it in the chat (Ctrl+V). It's the paint texture of the car you have installed.
+3. **Copy instruction**, paste it in the same message and send. It names the driver, team, car, race, colours and number.
+4. Download the full-size image in Gemini. The window sees it arrive in your Downloads folder, makes it the driver's
+   livery and moves on to the next driver. If you saved it elsewhere, use **Choose image…**.
+
+Good to know:
+
+- Google limits how many images a day are free; go on the next day, or use **Recolour quickly** for the rest.
+- Gemini guesses: check the result in the game. It can move a stripe or get a sponsor wrong. Ask it for a correction in
+  the same chat and download again after selecting that driver in the list.
+- Free images are about 1,000 pixels wide, so a painted car is softer than one with a hand-made 4K livery, and Gemini may
+  put a small mark in a corner. The car's other textures (decals, plates, glass) are kept from the installed livery.
+- When the picture in the window isn't the car's body, choose another under *Texture to paint*.
+- The texture and the race's details go to Google when you paste them there.
+- **Paint the rest with the paid API** does all of it without the browser. It needs a Gemini key in **AI settings** whose
+  Google project has billing: Google has no free image API, and bills every image. You are asked first.
+
+The result is a new `hr_` folder like the other generated liveries, and **Remove generated** deletes it.
+
+## AI help
+
+Optional. Open **AI settings** (top bar) and add a key for one or more services. One free key is enough.
+
+| Service | Cost | Key |
+|---|---|---|
+| **Google Gemini** (a good first choice) | Free with a Google account, as long as the key's Google project has no billing | <https://aistudio.google.com/apikey> |
+| **Groq** | Free plan, no card. Long questions can be over its per-minute limit | <https://console.groq.com/keys> |
+| **OpenRouter** | Free without a card with the model `openrouter/free` or one ending in `:free`; its other models are paid | <https://openrouter.ai/settings/keys> |
+| **Z.ai** | The GLM Flash models in the list are free; its other models are paid | <https://z.ai/manage-apikey/apikey-list> |
+| OpenAI, DeepSeek, Anthropic (Claude) | Paid | **Get a key** in AI settings |
+
+- **Use** decides the order. *Free services first* (the standard setting) uses a paid service only when no free one
+  answers; *Free services only* never does; *Paid services first* turns it round.
+- Free services have daily limits. When a model's is used up, the service's other free models are tried, then the next
+  service. So a second free key gives you more to use, and makes the database answers better: they are compared.
+- **List models** shows what a service offers, **Test** checks the key. Any OpenAI-compatible address can be set under
+  *Address*, for a service that isn't in the list.
+- Free limits and free models change. If one stops being free, pick another under *Model*.
+- Free services may use what you send them to improve their models.
+- Keys are stored encrypted for your Windows user in `settings.json`. The environment variables `GEMINI_API_KEY`,
+  `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `ZAI_API_KEY`, `OPENAI_API_KEY`, `DEEPSEEK_API_KEY` and `ANTHROPIC_API_KEY` work too.
 
 What the AI does:
 
@@ -169,24 +234,40 @@ What the AI does:
   "Le Mans in the Audi years"). The AI turns it into series, years and words; **Clear** undoes it.
 - **Find mine with AI** (missing list): checks whether one of your installed cars or tracks is a missing
   real one (mods with odd names). Nothing is used until you confirm; undo as with **I have it…**.
-- **Find online with AI** (missing list): finds the best mods for each missing car and track. OpenAI
-  searches the web and DeepSeek answers from what it knows, both at once. The answers are merged, every
-  link is checked, and a mod with no working link gets a search for its name. Options are ranked by quality,
-  free before paid, found by both, and found on the web. Options only an AI remembers are marked
-  *unconfirmed*. **Get** downloads and installs a direct link, or opens the page and installs the archive you
-  download from your Downloads folder.
+- **Find online with AI** (missing list): finds the best mods for each missing car and track. The services in use are asked
+  side by side: OpenAI searches the web, the others answer from what they know. The answers are merged, every link is
+  checked, and a mod with no working link gets a search for its name. Options are ranked by quality, free before paid,
+  found by several, and found on the web. Options only an AI remembers are marked *unconfirmed*. **Get** downloads and
+  installs a direct link, or opens the page and installs the archive you download from your Downloads folder.
 - **Suggest with AI** in the **I have it…** and **Choose track...** windows: selects the AI's pick for you
   to check.
-- **Generate liveries** paints each driver's livery in their team's real colour (asked from the AI) when
+- **Recolour quickly** (Liveries bar) paints each driver's livery in their team's real colour (asked from the AI) when
   *Generated liveries use each team's real colour* is on.
 - **Update database** also fills in the real F1 chassis (e.g. *Ferrari 312T3*, *Lotus 79*, *McLaren MP4/4*)
-  where the results source only gives the team and year. OpenAI and DeepSeek are asked separately; a name
-  is written only when both give the same car, or when one confirms the other's (OpenAI checks on the web).
-  Entries the two disagree on keep the team name. Answers are kept in `rosters\_ai_f1_chassis.json`, so a
-  season is only asked once. On the command line: `RosterTool ai update-db`, or `build-db --no-ai` to skip it.
+  where the results source only gives the team and year. With two or more services (the free ones, when free comes first)
+  each is asked separately, and a name is written only when two give the same car or one confirms another's; otherwise the
+  entry keeps the team name. With a single service its answer is used as it is, so two free keys are worth having here.
+  Answers are kept in `rosters\_ai_f1_chassis.json`, so a season is only asked once. On the command line:
+  `RosterTool ai update-db`, or `build-db --no-ai` to skip it.
 
 Only the data the feature needs is sent (the race and grid, names of your installed cars or tracks, your
 question), and only when you use a feature. AI can get facts wrong.
+
+## Live commentary with SimCast
+
+[SimCast](https://github.com/Jcedwar61/SimCast) is a free app that puts a TV commentary booth in your headphones.
+When it's installed, Historic Roster tells it about the real race behind each race you start. The booth then names
+the event and date, talks about the real grid, the real pole and the race-day weather, and says whose seat you took.
+Once your race is over, it compares the result with what really happened. Two options appear under the race
+settings when SimCast is installed:
+
+- **Give SimCast's commentary the real race** (on by default) writes `%APPDATA%\SimCast\race_context.json` with each
+  race, also when you save Content Manager presets. SimCast only uses it for Assetto Corsa, on the same track, within
+  12 hours. With the setting off, the last race's file is removed, so SimCast never talks about an older race.
+- **Start SimCast with the race** opens SimCast when you press **Start race**, unless it's open already.
+
+SimCast holds the real result back until your race is over by default (*Settings → Commentary → Real result* in
+SimCast). For the whole field it needs the CrewChiefEx app in Assetto Corsa, which SimCast switches on itself.
 
 ## The grid and the Safety Car: all built in
 
@@ -283,11 +364,23 @@ RosterTool build-db --server "D:\AssettoServer"
 | F1, every race | Jolpica F1 API | 1996 to today |
 | NASCAR Cup, every race | NASCAR's results feed | 2017 to today (add `--nascar-series 1,2,3` for Xfinity and Trucks) |
 | NASCAR crown jewels | Wikipedia race articles | 1996 to 2016: Daytona 500, Coca-Cola 600, Brickyard 400, Southern 500 |
-| Endurance: LMP1, GT1, GT3 classes | Wikipedia race articles | Le Mans, Sebring, Petit Le Mans, Daytona 24, Spa 24, Bathurst 12 Hour, Nürburgring 24 |
+| IMSA WeatherTech SportsCar Championship, every race, all classes | IMSA's official timing archive | 2016 to today: official results; the grid is the qualifying order class by class |
+| IMSA Michelin Pilot Challenge (GS / TCR) | IMSA's official timing archive | 2016 to today |
+| IMSA before 2016: ALMS, United SportsCar, IMSA GT | Wikipedia race articles | the rounds that have an article (mostly ALMS 1999 to 2013) |
+| FIA World Endurance Championship | Wikipedia race articles | 2012 to today, every round with an article |
+| IndyCar (IRL) and CART / Champ Car | Wikipedia race articles | IndyCar 1996 to today, CART 1979 to 2007, with the Indianapolis 500 |
+| DTM | Wikipedia race articles | the rounds that have an article (2000 to today); both races of a weekend |
+| Supercars | Wikipedia race articles | the events whose article has the results (mostly the endurance races) |
+| Endurance: Le Mans, Sebring, Daytona 24, Petit Le Mans, Spa 24, Bathurst 12 Hour, Nürburgring 24 | Wikipedia race articles | Le Mans from 1923, Sebring from 1952, Daytona from 1966 (from 2016 Daytona, Sebring and Petit Le Mans come from IMSA's archive) |
 
-Useful options: `--from 2004 --to 2009` for a few seasons, `--series f1` for one series, and
-`--refresh` to download again. A full build takes several minutes because it waits politely
-between requests. Running it again only fetches what's new.
+Useful options: `--from 2004 --to 2009` for a few seasons, `--series f1` for one series (keys:
+`f1`, `nascar`, `nascar-classic`, `endurance`, `imsa`, `wec`, `imsa-classic`, `indycar`, `cart`,
+`dtm`, `supercars`), and `--refresh` to download again. A full build takes an hour or more the
+first time because it waits politely between requests. Running it again only fetches what's new.
+
+Multi-class races (IMSA, WEC, Le Mans) keep every car's real class (GTP, DPi, LMP2, GTLM, GTD ...),
+and stand-ins are picked by class: a GTD car gets a GT3 stand-in, a DPi a prototype. In the
+program's series list, IMSA and WEC races are also under **IMSA** and **WEC**.
 
 Without `--server`, the file goes in RosterTool's own `rosters` folder.
 
@@ -457,7 +550,8 @@ sitter). You start from their grid slot in their car and livery, under your own 
 other real driver is AI in their own car and livery.
 
 The race gets the real start time (night included), date, sun, time zone and weather. `--time 20:30`
-sets another local start; `--no-real-conditions` skips the weather lookup.
+sets another local start; `--no-real-conditions` skips the weather lookup. When SimCast is installed, the race's details go to its commentary as well
+(`%APPDATA%\SimCast\race_context.json`); `--no-simcast` leaves them out and removes the last race's.
 
 In the Historic Roster program it's the **Your seat** row: type your name, then pick the grid
 position whose driver you replace. The grid, the race, your results ("Jim (as Button)") and season
@@ -581,7 +675,8 @@ For F1 and NASCAR, admins can also import single races in game: `/roster_f1 2004
 |---|---|
 | `find` | Show your AC install and what's in it |
 | `build-db` | Download real grids into the database (then the AI step; `--no-ai` skips it) |
-| `ai update-db` | Only the AI step: real F1 chassis names, checked by OpenAI and DeepSeek |
+| `ai update-db` | Only the AI step: real F1 chassis names, compared between the AI services you use |
+| `ai test` | Check each AI service; `--provider gemini` (or `groq`, `openrouter`, ...) uses only that one, with every `ai` command |
 | `scan` | Match your installed cars to real cars; rosters from your liveries |
 | `champ [file or folder]` | Import Content Manager championships: exact car, livery and track per driver and season |
 | `install <id>` | Get the missing real cars/track for a race |
@@ -589,6 +684,8 @@ For F1 and NASCAR, admins can also import single races in game: `/roster_f1 2004
 | `race <id>` | Offline race against AI |
 | `install-app` | Install the in-game app, this guide and RosterTool |
 | `wiki <article title>` | Check how a Wikipedia race article is read |
+| `wiki-season <series> <year>` | The race articles of a season (`wec`, `imsa-classic`, `indycar`, `cart`, `dtm`, `supercars`); `--import 5` reads the first five |
+| `imsa <year>` | The IMSA races in IMSA's timing archive (`--mpc` for Michelin Pilot Challenge, `--import 3` reads the first three) |
 
 Common options: `--content "<assettocorsa>\content"` (normally found automatically),
 `--server "<AssettoServer folder>"` or `--rosters "<folder>"`.
@@ -603,8 +700,14 @@ Common options: `--content "<assettocorsa>\content"` (normally found automatical
 - **Online slots are for players.** AC servers have no AI racing opponents; use `race` for AI.
 - **Data coverage:**
   - F1 is complete from 1950 (the database update downloads every season).
-  - Supercars: the Bathurst 1000 from 1996, from Wikipedia.
+  - Supercars: the Bathurst 1000 from 1996 and the other events whose Wikipedia article has the
+    results.
   - NASCAR is complete from 2017, with crown jewels before that.
+  - IMSA is complete from 2016 (official results). IMSA's starting grids are published only as
+    PDFs, so the grid is the qualifying order, class by class.
+  - WEC, IndyCar, CART, DTM and the older IMSA series come from the races' Wikipedia articles:
+    a race without an article, or whose article has no results table, isn't in the database.
+    BTCC, Super GT and Grand-Am have no race articles to read.
   - Endurance races come from Wikipedia and depend on each article. A few years are missing or
     are entry lists only, and those are marked in the race notes.
 - **NASCAR's feed is unofficial** and could change. You can switch it off in the plugin config
@@ -637,6 +740,8 @@ Common options: `--content "<assettocorsa>\content"` (normally found automatical
 | `HistoricRosterPlugin/Shared/` | Code shared by the plugin and RosterTool: importers, catalog, resolver, content scanner | (compiled into both) |
 | `RosterTool/` | Standalone tool (C#, .NET 8) | `dotnet publish RosterTool -c Release -r win-x64 --self-contained false` |
 | `CspApp/HistoricRoster/` | CSP Lua app and this guide | Copied by `RosterTool install-app` (RosterTool's build output includes it) |
+
+`dotnet test Tests` runs the tests of the shared logic. They need no Assetto Corsa, Windows, keys or internet.
 
 The plugin needs AssettoServer's source to build against
 (<https://github.com/compujuckel/AssettoServer>), because its `Plugins/Directory.Build.props`

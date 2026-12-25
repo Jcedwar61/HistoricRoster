@@ -34,6 +34,9 @@ EnableNascarImport: true              # NASCAR results feed, 2017-today (unoffic
 CaptureRaceResults: false             # save each finished race on this server in rosters/captured
 CaptureGuids: false                   # store Steam GUIDs in captured rosters (reserves slots on reload)
 
-# Anthropic API (optional). Leave the key empty and unset ANTHROPIC_API_KEY to keep it off.
+# AI for /roster_ask (optional): Gemini is free with a key from aistudio.google.com, Anthropic is paid and used when Gemini
+# has no key or fails. Leave the keys empty and the environment variables unset to keep it off.
+GeminiApiKey: ""                      # or set the GEMINI_API_KEY environment variable (preferred: keeps the key out of files)
+GeminiModel: gemini-3.8-flash         # when its free daily limit is used up, its other free models answer
 AnthropicApiKey: ""                   # or set the ANTHROPIC_API_KEY environment variable (preferred: keeps the key out of files)
 AnthropicModel: claude-sonnet-5-5     # any Claude model ID, e.g. claude-haiku-5-5 for cheaper calls

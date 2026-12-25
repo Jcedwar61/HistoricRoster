@@ -24,6 +24,19 @@ internal static class Dlg
         return b;
     }
 
+    /// <summary>Opens a web page, or says why it couldn't.</summary>
+    public static void OpenWeb(Window owner, string? url)
+    {
+        if (WebLinks.Open(url) is { } problem) MessageBox.Show(owner, problem, "Historic Roster", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+
+    /// <summary>Copies to the clipboard. False when another program holds it (Windows lets one use it at a time).</summary>
+    public static bool Copy(Action set)
+    {
+        try { set(); return true; }
+        catch (System.Runtime.InteropServices.ExternalException) { return false; }
+    }
+
     public static Border Card(UIElement child)
     {
         var b = new Border { Child = child };
@@ -40,7 +53,7 @@ internal static class Dlg
         var b = Button("Suggest with AI", null!);
         b.Margin = new Thickness(0);
         b.HorizontalAlignment = HorizontalAlignment.Left;
-        b.ToolTip = "Ask the AI (OpenAI / DeepSeek) which of your installed items is the real one";
+        b.ToolTip = "Ask the AI which of your installed items is the real one";
         b.Click += async (_, _) =>
         {
             b.IsEnabled = false;
@@ -312,6 +325,8 @@ public class SeasonWindow : Window
     private readonly Button _quitButton;
     private SeasonState? _state;
     private List<Roster> _seasonRounds = new();
+    /// <summary>True while the boxes are being filled: their selection events come before the lists match.</summary>
+    private bool _loading;
 
     public string? RaceToSetUp { get; private set; }
     public string? DriverToSetUp { get; private set; }
@@ -397,8 +412,8 @@ public class SeasonWindow : Window
         root.Children.Add(body);
         Content = root;
 
-        _driverBox.SelectionChanged += (_, _) => { if (_state == null) Preview(); };
-        _joinBox.SelectionChanged += (_, _) => { if (_state == null) Preview(); };
+        _driverBox.SelectionChanged += (_, _) => { if (_state == null && !_loading) Preview(); };
+        _joinBox.SelectionChanged += (_, _) => { if (_state == null && !_loading) Preview(); };
         LoadSeason(currentDriver, current?.Id);
     }
 
@@ -407,6 +422,14 @@ public class SeasonWindow : Window
     private void LoadSeason(string? preferDriver, string? preferRound)
     {
         if (Key is not { } key) return;
+        _loading = true;
+        try { Fill(key, preferDriver, preferRound); }
+        finally { _loading = false; }
+        Refresh();
+    }
+
+    private void Fill(string key, string? preferDriver, string? preferRound)
+    {
         _seasonRounds = Seasons.Rounds(_all, key);
         _state = SeasonState.Load(key);
 
@@ -414,11 +437,11 @@ public class SeasonWindow : Window
             .GroupBy(e => e.Driver, StringComparer.OrdinalIgnoreCase)
             .Select(g => (Driver: g.Key, Team: g.Last().Team, Races: g.Count()))
             .OrderByDescending(d => d.Races).ThenBy(d => d.Driver).ToList();
+        _driverBox.Tag = drivers.Select(d => d.Driver).ToList();
         _driverBox.ItemsSource = drivers.Select(d => $"{d.Driver}{(d.Team != null ? "  -  " + d.Team : "")}").ToList();
         var want = _state?.Driver ?? preferDriver;
         var idx = want == null ? 0 : drivers.FindIndex(d => d.Driver.Equals(want, StringComparison.OrdinalIgnoreCase));
         _driverBox.SelectedIndex = Math.Max(0, idx);
-        _driverBox.Tag = drivers.Select(d => d.Driver).ToList();
 
         _joinBox.ItemsSource = _seasonRounds.Select((r, i) => $"Round {i + 1}: {r.Name}").ToList();
         var join = _state != null ? _seasonRounds.FindIndex(r => r.Id == _state.JoinedRosterId)
@@ -426,7 +449,6 @@ public class SeasonWindow : Window
         _joinBox.SelectedIndex = Math.Max(0, join);
 
         _driverBox.IsEnabled = _joinBox.IsEnabled = _state == null;
-        Refresh();
     }
 
     private string? SelectedDriver => (_driverBox.Tag as List<string>) is { } d && _driverBox.SelectedIndex >= 0 && _driverBox.SelectedIndex < d.Count
@@ -437,7 +459,7 @@ public class SeasonWindow : Window
 
     private void Refresh()
     {
-        var s = _state ?? (SelectedDriver is { } d && _joinBox.SelectedIndex >= 0 && _seasonRounds.Count > 0
+        var s = _state ?? (SelectedDriver is { } d && _joinBox.SelectedIndex >= 0 && _joinBox.SelectedIndex < _seasonRounds.Count
             ? new SeasonState { Key = Key!, Driver = d, JoinedRosterId = _seasonRounds[_joinBox.SelectedIndex].Id }
             : null);
         if (s == null) return;
@@ -463,7 +485,7 @@ public class SeasonWindow : Window
 
     private void Start()
     {
-        if (Key is not { } key || SelectedDriver is not { } driver || _joinBox.SelectedIndex < 0) return;
+        if (Key is not { } key || SelectedDriver is not { } driver || _joinBox.SelectedIndex < 0 || _joinBox.SelectedIndex >= _seasonRounds.Count) return;
         var join = _seasonRounds[_joinBox.SelectedIndex];
         _state = new SeasonState
         {

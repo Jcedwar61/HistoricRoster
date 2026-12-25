@@ -215,16 +215,20 @@ local function runTool(items)
   end
   state.toolRunning = true
   addLog('Running RosterTool for ' .. #items .. ' item(s)...')
-  os.runConsoleProcess({
+  local started, problem = pcall(os.runConsoleProcess, {
     filename = exe,
     arguments = { 'get', file, '--watch', tostring(settings.watchMinutes) },
     workingDirectory = exe:match('^(.*)[/\\]') or appDir,
     terminateWithScript = false,
-    dataCallback = function(err, data) addLog(data) end,
+    dataCallback = function(err, data) if data ~= nil then addLog(data) end end,
   }, function(err, result)
     state.toolRunning = false
     if err then addLog('RosterTool: ' .. tostring(err)) else addLog('RosterTool finished.') end
   end)
+  if not started then
+    state.toolRunning = false
+    addLog('RosterTool could not be started: ' .. tostring(problem))
+  end
 end
 
 -- Server messages (replies to /roster_ commands) are copied into the app log; they still show in chat.
@@ -776,6 +780,7 @@ local function runSafetyCar(dt)
     -- On the grid (or back on it after a restart): no Safety Car.
     if scm.phase ~= 'idle' then scRelease() end
     scm.phase, scm.stopped = 'idle', {}
+    scm.lastEnd, scm.physicalFailed = -1e9, false -- (what happened in the race before doesn't count)
     return
   end
   local leader = raceLeader()

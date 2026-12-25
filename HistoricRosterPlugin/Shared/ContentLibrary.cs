@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -30,7 +31,13 @@ public class ContentLibrary
         ContentFolder = contentFolder;
         Cars = cars;
         Tracks = tracks;
+        foreach (var car in cars) _carsByFolder.TryAdd(car.Folder, car);
     }
+
+    private readonly Dictionary<string, CarInfo> _carsByFolder = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The installed car in this folder, or null.</summary>
+    public CarInfo? Car(string folder) => _carsByFolder.GetValueOrDefault(folder);
 
     // ------------------------------------------------------------------ loading
 
@@ -136,7 +143,12 @@ public class ContentLibrary
         foreach (var p in o.EnumerateObject())
         {
             if (!p.Name.Equals("geotags", StringComparison.OrdinalIgnoreCase) || p.Value.ValueKind != JsonValueKind.Array) continue;
-            var parts = p.Value.EnumerateArray().Select(x => x.ValueKind == JsonValueKind.Number ? x.GetRawText() : x.GetString() ?? "").ToList();
+            var parts = p.Value.EnumerateArray().Select(x => x.ValueKind switch
+            {
+                JsonValueKind.Number => x.GetRawText(),
+                JsonValueKind.String => x.GetString() ?? "",
+                _ => "",
+            }).ToList();
             if (parts.Count < 2) return (null, null);
             var lat = Coordinate(parts[0], 'S');
             var lon = Coordinate(parts[1], 'W');
@@ -227,7 +239,7 @@ public class ContentLibrary
         if (Has(@"nascar|stock ?car|cup series|winston cup|sprint cup|xfinity|\barca\b|\bgen ?[67]\b|next ?gen cup")) return "NASCAR";
         if (street) return null; // road cars, including road "hypercars"
         // Australian touring cars (V8 Supercars / ATCC / Supercars Championship).
-        if (Has(@"\bv8 ?supercars?\b|\bsupercars\b|\batcc\b|\bvasc\b|#v8sc")) return "Supercars";
+        if (Has(@"\bv8 ?supercars?\b|\bsupercars\b|\batcc\b|\bvasc\b|\bv8sc\b")) return "Supercars";
         // American open-wheel: IndyCar / CART / Champ Car / IRL ("Indy 1998 Reynard", "cart_1998_lola", "sr_champcart_07").
         if (Has(@"\bindy ?car\b|\bindy (19|20)\d\d\b|\bcart\b|champ ?car|\birl\b|indy ?500|\bdw12\b|\bir-?\d\d\b")) return "IndyCar";
         // DTM / ITC (any era: Group A, Class 1, the 2000s saloons and the 2012-2018 coupes).
@@ -275,9 +287,36 @@ public class ContentLibrary
         "course", "layout", "full", "national", "2", "1",
     };
 
-    public static IEnumerable<string> Tokens(string? text)
-        => Regex.Split((text ?? "").ToLowerInvariant().Replace('_', ' '), "[^\\p{L}\\p{N}]+")
-            .Where(t => t.Length >= 2 && !NoiseWords.Contains(t));
+    private static readonly ConcurrentDictionary<string, string[]> TokenCache = new(StringComparer.Ordinal);
+
+    /// <summary>The words of a name that tell it apart. Remembered: the same car and team names are compared thousands of times.</summary>
+    public static IReadOnlyList<string> Tokens(string? text)
+    {
+        if (string.IsNullOrEmpty(text)) return Array.Empty<string>();
+        if (TokenCache.TryGetValue(text, out var known)) return known;
+        var tokens = Regex.Split(text.ToLowerInvariant().Replace('_', ' '), "[^\\p{L}\\p{N}]+")
+            .Where(t => t.Length >= 2 && !NoiseWords.Contains(t)).ToArray();
+        if (TokenCache.Count > 50_000) TokenCache.Clear();
+        TokenCache[text] = tokens;
+        return tokens;
+    }
+
+    /// <summary>The driver's surname as a word of a livery's driver name ("Hill" isn't in "Phil Hillier"); accents don't matter.</summary>
+    private static bool IsDriver(SkinInfo skin, string surname)
+        => surname.Length >= 3 && skin.Driver != null && HasWord(TextFold.Fold(skin.Driver), TextFold.Fold(surname));
+
+    /// <summary>The surname in a livery's folder name ("lhamilton44"); short names only as a word of their own.</summary>
+    private static bool FolderNames(SkinInfo skin, string surname)
+        => surname.Length >= 4 ? TextFold.Contains(skin.Folder, surname)
+            : surname.Length == 3 && HasWord(TextFold.Fold(skin.Folder), TextFold.Fold(surname));
+
+    private static bool HasWord(string text, string word)
+    {
+        for (var i = text.IndexOf(word, StringComparison.Ordinal); i >= 0; i = text.IndexOf(word, i + 1, StringComparison.Ordinal))
+            if ((i == 0 || !char.IsLetter(text[i - 1])) && (i + word.Length == text.Length || !char.IsLetter(text[i + word.Length])))
+                return true;
+        return false;
+    }
 
     /// <summary>
     /// The livery of an installed car that belongs to this entry: same race number, then driver surname, then team.
@@ -285,20 +324,20 @@ public class ContentLibrary
     /// </summary>
     public string? SkinFor(string model, RosterEntry entry)
     {
-        var car = Cars.FirstOrDefault(c => c.Folder.Equals(model, StringComparison.OrdinalIgnoreCase));
+        var car = Car(model);
         if (car == null || car.Skins.Count == 0) return null;
 
-        var surname = entry.Driver.Split('/')[0].Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries).LastOrDefault() ?? "";
+        var surname = DriverNames.Surname(entry.Driver);
         var teamTokens = Tokens(entry.Team).ToHashSet();
         string? bestSkin = null;
         var bestScore = 0;
         foreach (var s in car.Skins)
         {
             var score = 0;
-            if (entry.Number != null && s.Number != null && s.Number.Trim().TrimStart('#') == entry.Number.Trim()) score += 50;
-            if (surname.Length >= 3 && s.Driver != null && s.Driver.Contains(surname, StringComparison.OrdinalIgnoreCase)) score += 40;
-            if (surname.Length >= 3 && s.Folder.Contains(surname, StringComparison.OrdinalIgnoreCase)) score += 25;
-            score += Tokens(s.Team).Count(teamTokens.Contains) * 10;
+            if (DriverNames.SameNumber(s.Number, entry.Number)) score += 50;
+            if (IsDriver(s, surname)) score += 40;
+            if (FolderNames(s, surname)) score += 25;
+            if (teamTokens.Count > 0) score += Tokens(s.Team).Count(teamTokens.Contains) * 10;
             // A real livery beats a generated one that matches just as well.
             if (score > 0 && !IsGenerated(s.Folder)) score += 1;
             if (score > bestScore) { bestScore = score; bestSkin = s.Folder; }
@@ -312,16 +351,13 @@ public class ContentLibrary
     /// </summary>
     public string? OwnSkin(string model, RosterEntry entry)
     {
-        var car = Cars.FirstOrDefault(c => c.Folder.Equals(model, StringComparison.OrdinalIgnoreCase));
+        var car = Car(model);
         if (car == null) return null;
-        var surname = entry.Driver.Split('/')[0].Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries).LastOrDefault() ?? "";
+        var surname = DriverNames.Surname(entry.Driver);
         // Real liveries before generated ones (folders starting with "hr_").
         var skins = car.Skins.OrderBy(s => IsGenerated(s.Folder) ? 1 : 0).ToList();
-        return skins.FirstOrDefault(s =>
-                entry.Number != null && s.Number != null && s.Number.Trim().TrimStart('#') == entry.Number.Trim().TrimStart('#'))?.Folder
-            ?? skins.FirstOrDefault(s => surname.Length >= 3 &&
-                ((s.Driver != null && s.Driver.Contains(surname, StringComparison.OrdinalIgnoreCase))
-                 || s.Folder.Contains(surname, StringComparison.OrdinalIgnoreCase)))?.Folder;
+        return skins.FirstOrDefault(s => DriverNames.SameNumber(s.Number, entry.Number))?.Folder
+            ?? skins.FirstOrDefault(s => IsDriver(s, surname) || FolderNames(s, surname))?.Folder;
     }
 
     /// <summary>A livery made by Historic Roster's generator (its folders start with "hr_").</summary>
@@ -340,10 +376,7 @@ public class ContentLibrary
         if (!File.Exists(path)) return null;
         try
         {
-            // AC ui files often contain raw tabs/newlines inside strings, which strict JSON rejects.
-            var text = File.ReadAllText(path).Replace('\t', ' ').Replace("\r", " ").Replace("\n", " ");
-            using var doc = JsonDocument.Parse(text, RosterJson.Lenient);
-            return doc.RootElement.Clone();
+            return AcUiFile.Read(path);
         }
         catch
         {

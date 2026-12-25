@@ -10,6 +10,7 @@
     </PropertyGroup>
 
     <ItemGroup>
+        <InternalsVisibleTo Include="HistoricRosterTests" />
         <!-- Encrypts the OpenAI / DeepSeek API keys for your Windows user (DPAPI) in the program's settings.json. -->
         <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
         <Compile Include="..\HistoricRosterPlugin\Shared\*.cs" Link="Shared\%(Filename)%(Extension)" />

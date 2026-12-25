@@ -388,7 +388,9 @@ public class WikipediaImporter
         for (var i = 0; i < t.Headers.Count; i++)
             if (names.Contains(t.Headers[i])) return i;
         for (var i = 0; i < t.Headers.Count; i++)
-            if (names.Any(n => n.Length > 2 && t.Headers[i].StartsWith(n))) return i;
+            if (names.Any(n => n.Length > 2 && t.Headers[i].StartsWith(n)
+                               // "Car no." is the number, not the car.
+                               && !(n == "car" && Regex.IsMatch(t.Headers[i], @"^car\s*(no\b|num|#|№)")))) return i;
         return -1;
     }
 
@@ -493,7 +495,8 @@ public class WikipediaImporter
 
     private static string CellText(string html)
     {
-        var text = Regex.Replace(html, "<br\\s*/?>", " / ", RegexOptions.IgnoreCase);
+        // Several drivers in one cell: separate lines, or the items of a list.
+        var text = Regex.Replace(html, "<br\\s*/?>|</li>\\s*(?=<li\\b)", " / ", RegexOptions.IgnoreCase);
         text = Regex.Replace(text, "<[^>]+>", "");
         text = WebUtility.HtmlDecode(text);
         text = Regex.Replace(text, "\\[\\d+\\]|\\[[a-z]\\]", "");

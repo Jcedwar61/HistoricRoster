@@ -169,9 +169,9 @@ public class ImsaImporter
     private const string ResultsFile = @"^\d\d_Results(?!.*\bby\b)[^/]*\.csv$";
 
     private static int Preference(string file)
-        => Regex.IsMatch(file, "official", RegexOptions.IgnoreCase) ? 0
+        => Regex.IsMatch(file, "unofficial", RegexOptions.IgnoreCase) ? 3 // before "official", which it contains
             : Regex.IsMatch(file, "provisional", RegexOptions.IgnoreCase) ? 2
-            : Regex.IsMatch(file, "unofficial", RegexOptions.IgnoreCase) ? 3 : 1;
+            : Regex.IsMatch(file, "official", RegexOptions.IgnoreCase) ? 0 : 1;
 
     /// <summary>
     /// Starting positions from qualifying: IMSA grids line up class by class (fastest class first), each class in its
@@ -245,7 +245,8 @@ public class ImsaImporter
         var rows = new List<Dictionary<string, string>>();
         foreach (var line in lines.Skip(1))
         {
-            var cells = line.Split(';');
+            // A ";" inside quotes belongs to the text.
+            var cells = Regex.Split(line, @";(?=(?:[^""]*""[^""]*"")*[^""]*$)");
             var row = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             for (var i = 0; i < header.Count && i < cells.Length; i++)
                 if (header[i].Length > 0) row.TryAdd(header[i], cells[i].Trim().Trim('"'));

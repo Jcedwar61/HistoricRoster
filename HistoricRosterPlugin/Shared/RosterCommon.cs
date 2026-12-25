@@ -57,6 +57,8 @@ public static class TextFold
     public static string Fold(string? text)
     {
         if (string.IsNullOrEmpty(text)) return "";
+        // Most names are plain ASCII, and this runs for every catalog rule of every entry: no normalizing needed there.
+        if (System.Text.Ascii.IsValid(text)) return text.ToLowerInvariant();
         var sb = new StringBuilder(text.Length);
         foreach (var c in text.Normalize(NormalizationForm.FormD))
             if (char.GetUnicodeCategory(c) != System.Globalization.UnicodeCategory.NonSpacingMark) sb.Append(char.ToLowerInvariant(c));
@@ -64,7 +66,65 @@ public static class TextFold
     }
 
     public static bool Contains(string? haystack, string? needle)
-        => !string.IsNullOrEmpty(needle) && Fold(haystack).Contains(Fold(needle), StringComparison.Ordinal);
+    {
+        if (string.IsNullOrEmpty(needle) || string.IsNullOrEmpty(haystack)) return false;
+        if (System.Text.Ascii.IsValid(haystack) && System.Text.Ascii.IsValid(needle))
+            return haystack.Contains(needle, StringComparison.OrdinalIgnoreCase);
+        return Fold(haystack).Contains(Fold(needle), StringComparison.Ordinal);
+    }
+}
+
+/// <summary>Driver names and race numbers as the sources write them.</summary>
+public static class DriverNames
+{
+    private static readonly HashSet<string> Suffixes = new(StringComparer.OrdinalIgnoreCase) { "jr", "sr", "ii", "iii", "iv" };
+
+    /// <summary>
+    /// The surname of the (first) driver: "Dale Earnhardt Jr." is Earnhardt, "Ty Gibbs (R)" is Gibbs. Generation
+    /// suffixes and the feeds' marks ("(i)", "#", "*") are not names. Empty when there is none.
+    /// </summary>
+    public static string Surname(string? driver)
+    {
+        var words = (driver ?? "").Split('/')[0].Split(new[] { ' ', '\t', '\u00A0' }, StringSplitOptions.RemoveEmptyEntries);
+        for (var i = words.Length - 1; i >= 0; i--)
+        {
+            if (words[i].StartsWith('(')) continue;
+            var word = words[i].Trim('*', '#', ',', '.', ';');
+            if (word.Length == 0 || (i > 0 && Suffixes.Contains(word))) continue;
+            return word;
+        }
+        return "";
+    }
+
+    /// <summary>A race number without spaces and "#": "#07 " is "07". Null when empty.</summary>
+    public static string? Number(string? number)
+        => number?.Trim().TrimStart('#').Trim() is { Length: > 0 } n ? n : null;
+
+    public static bool SameNumber(string? a, string? b)
+        => Number(a) is { } x && string.Equals(x, Number(b), StringComparison.OrdinalIgnoreCase);
+}
+
+/// <summary>Assetto Corsa's ui_*.json files: written by hand, in any encoding, with raw line breaks inside strings.</summary>
+public static class AcUiFile
+{
+    /// <summary>The file's text. UTF-8, else Latin-1 (many mods are saved in the Windows code page).</summary>
+    public static string ReadText(string path)
+    {
+        var bytes = File.ReadAllBytes(path);
+        if (bytes.Length >= 2 && ((bytes[0] == 0xFF && bytes[1] == 0xFE) || (bytes[0] == 0xFE && bytes[1] == 0xFF)))
+            return (bytes[0] == 0xFF ? Encoding.Unicode : Encoding.BigEndianUnicode).GetString(bytes).TrimStart('\uFEFF');
+        var text = Encoding.UTF8.GetString(bytes);
+        if (text.Contains('\uFFFD')) text = Encoding.Latin1.GetString(bytes);
+        return text.TrimStart('\uFEFF');
+    }
+
+    /// <summary>The parsed file, read leniently (strict JSON rejects raw tabs and line breaks in strings).</summary>
+    public static JsonElement Read(string path)
+    {
+        var text = ReadText(path).Replace('\t', ' ').Replace("\r", " ").Replace("\n", " ");
+        using var doc = JsonDocument.Parse(text, RosterJson.Lenient);
+        return doc.RootElement.Clone();
+    }
 }
 
 /// <summary>The real race distance, used for the offline race.ini and the server's [RACE] session.</summary>
