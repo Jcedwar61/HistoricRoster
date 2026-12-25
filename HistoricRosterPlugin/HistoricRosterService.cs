@@ -48,6 +48,8 @@ public class HistoricRosterService : IHostedService
     {
         _sessionManager.SessionChanged -= OnSessionChanged;
         _entryCarManager.ClientConnected -= OnClientConnected;
+        // Without LOOP_MODE the server stops after the last race, and no session follows it.
+        HandleResults(_sessionManager.CurrentSession);
         return Task.CompletedTask;
     }
 
@@ -96,8 +98,11 @@ public class HistoricRosterService : IHostedService
     private void OnSessionChanged(SessionManager sender, SessionChangedEventArgs args)
     {
         KeepRealGrid(args);
+        HandleResults(args.PreviousSession);
+    }
 
-        var finished = args.PreviousSession;
+    private void HandleResults(SessionState? finished)
+    {
         if (finished?.Configuration.Type != SessionType.Race || finished.Results == null) return;
 
         try
@@ -176,7 +181,8 @@ public class HistoricRosterService : IHostedService
     private void CaptureRace(List<(byte SessionId, EntryCarResult Result)> results, SessionState session)
     {
         var cars = _entryCarManager.EntryCars;
-        var track = _serverConfiguration.Server.Track;
+        // (Server.Track can have the CSP version in front: "csp/2144/../monza".)
+        var track = _serverConfiguration.CSPTrackOptions.Track;
         var layout = _serverConfiguration.Server.TrackConfig;
         var now = DateTime.Now;
         var historic = LiveRoster != null ? _store.Get(LiveRoster.RosterId) : null;

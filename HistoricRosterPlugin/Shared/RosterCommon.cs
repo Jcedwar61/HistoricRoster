@@ -8,6 +8,15 @@ namespace HistoricRosterPlugin;
 // Code in Shared/ is compiled into both the server plugin and the standalone RosterTool,
 // so it must not depend on AssettoServer or Serilog.
 
+internal static class Startup
+{
+    /// <summary>Classifying cars takes about 150 patterns; .NET keeps only 15 and would build them again for every car.</summary>
+#pragma warning disable CA2255 // meant for programs, but every program that uses this code needs it
+    [System.Runtime.CompilerServices.ModuleInitializer]
+    internal static void KeepPatterns() => Regex.CacheSize = Math.Max(Regex.CacheSize, 512);
+#pragma warning restore CA2255
+}
+
 public static class RosterJson
 {
     public static readonly JsonSerializerOptions Options = new()

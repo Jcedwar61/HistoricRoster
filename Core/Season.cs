@@ -56,9 +56,10 @@ public static class Seasons
             .OrderBy(r => r.Date ?? "").ThenBy(r => r.Id)
             .ToList();
 
-    /// <summary>One race: two copies of it (same day and circuit) are one round, the two races of a double-header aren't.</summary>
+    /// <summary>One race: two copies of it (same day and circuit) are one round, the two races of a double-header aren't
+    /// (nor both Daytona Duels: NASCAR's own race id is in the source).</summary>
     private static string RoundKey(Roster r)
-        => $"{r.Date}|{r.Track?.Name}|{System.Text.RegularExpressions.Regex.Match(r.Id, @"-race-(\d+)$").Groups[1].Value}";
+        => $"{(r.Id.StartsWith("nascar-", StringComparison.Ordinal) ? r.Source : "")}|{r.Date}|{r.Track?.Name}|{System.Text.RegularExpressions.Regex.Match(r.Id, @"-race-(\d+)$").Groups[1].Value}";
 
     /// <summary>Seasons with at least two races, newest first.</summary>
     public static List<(string Key, string Name, int Rounds)> List(IEnumerable<Roster> all)
@@ -109,7 +110,8 @@ public static class Seasons
             else if (i < join) { state = RoundState.Real; order = RealOrder(r); }
             else if (!nextGiven) { state = RoundState.Next; nextGiven = true; }
             else state = RoundState.Upcoming;
-            var pos = order?.IndexOf(s.Driver) is >= 0 and var p ? p + 1 : (int?)null;
+            var pos = state == RoundState.Real ? r.Entries.Where(e => e.Driver == s.Driver && e.Position is > 0).Min(e => e.Position)
+                : order?.IndexOf(s.Driver) is >= 0 and var p ? p + 1 : (int?)null;
             list.Add(new SeasonRound(i + 1, r, state, order?.FirstOrDefault(), pos));
         }
         return list;
@@ -128,16 +130,19 @@ public static class Seasons
             foreach (var e in round.Roster.Entries) teams.TryAdd(e.Driver, e.Team);
             var order = round.State switch
             {
-                RoundState.Raced => s.Results[round.Roster.Id],
-                RoundState.Real => RealOrder(round.Roster),
+                RoundState.Raced => s.Results[round.Roster.Id].Select((driver, i) => (Driver: driver, Position: i + 1)),
+                // By the real position: drivers who shared a car (F1 in the 1950s) have the same one.
+                RoundState.Real => round.Roster.Entries.Where(e => e.Position is > 0).GroupBy(e => e.Driver).Select(g => (Driver: g.Key, Position: g.Min(e => e.Position)!.Value)),
                 _ => null,
             };
             if (order == null) continue;
-            for (var i = 0; i < order.Count; i++)
-            {
-                points[order[i]] = points.GetValueOrDefault(order[i]) + (i < pts.Length ? pts[i] : 0);
-                if (i == 0) wins[order[i]] = wins.GetValueOrDefault(order[i]) + 1;
-            }
+            foreach (var place in order.GroupBy(o => o.Position))
+                foreach (var (driver, position) in place)
+                {
+                    // ...and shared its points.
+                    points[driver] = points.GetValueOrDefault(driver) + (position <= pts.Length ? pts[position - 1] / place.Count() : 0);
+                    if (position == 1) wins[driver] = wins.GetValueOrDefault(driver) + 1;
+                }
         }
         return points.OrderByDescending(kv => kv.Value).ThenByDescending(kv => wins.GetValueOrDefault(kv.Key))
             .Select((kv, i) => new Standing(i + 1, kv.Key, teams.GetValueOrDefault(kv.Key), kv.Value, wins.GetValueOrDefault(kv.Key),

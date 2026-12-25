@@ -133,7 +133,7 @@ installed and that have real cars or stand-ins. Each race shows how many of its 
 **Bottom right:**
 
 - **Write to Assetto Corsa** puts the race into `Documents\Assetto Corsa\cfg\race.ini`. Your
-  previous file is backed up first, and your driver name and Content Manager's own settings are
+  previous file is backed up first (the 20 newest backups are kept), and your driver name and Content Manager's own settings are
   kept.
 - **Add to Content Manager** saves the race as a Content Manager Quick Drive preset, so you can
   start it from Content Manager instead. In Content Manager, go to **Drive > Quick Drive**, open
@@ -169,7 +169,7 @@ finishing position against your driver's real result, and every driver's places 
 lost. This works for races started here and from Content Manager presets made here.
 
 The **Activity** bar at the bottom shows progress and a log. Problems are written to
-`%APPDATA%\HistoricRoster\error.log`. **Problems only** shows just the errors and warnings, and **Copy** copies the log for a bug report.
+`%APPDATA%\HistoricRoster\error.log`. **Problems only** shows just the errors, the warnings and what failed, and **Copy** copies the log for a bug report.
 
 **Keyboard and small conveniences.** Ctrl+F jumps to the search box, and Down from it moves into the race list. Enter on a race opens its setup with the laps box ready to edit. Ctrl+S writes the race to Assetto Corsa, the same as **Write to Assetto Corsa**. **Undo** (in the action bar under the setup) reverts the last seat change or car pick in the open race. Each active filter shows as a chip above the list; click a chip to remove that filter. The window's size and position, and the last race you had open, are remembered.
 
@@ -283,7 +283,7 @@ program writes; other races are left alone.
   the in-game app keeps it in its pit box. It's sent out when a car has stood still on the track
   for 6 seconds (or two cars have), between 3 % and 90 % of the race and no sooner than 4 minutes
   after the last one. It joins out of shot ahead of the leader and the field closes up behind it
-  at Safety Car speed. Once the track has been clear for two laps, *Safety Car in
+  at Safety Car speed. Once the track has been clear for two laps (or after five laps at most), *Safety Car in
   this lap* is shown, it peels into the pits, and the race goes green when the leader crosses the
   line. Untick it for a race without a Safety Car; the choice is saved as soon as you change it.
 - The grid is limited to the track's pit boxes (Assetto Corsa's own limit). The Safety Car is

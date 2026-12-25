@@ -94,13 +94,6 @@ public record RaceComparison(LastRace Race, DateTime ResultUtc, IReadOnlyList<Re
 
     public bool IsMultiClass => Rows.Any(r => r.Class != null);
 
-    /// <summary>Class winners of your race, fastest class first: (class, winner, real class winner).</summary>
-    public List<(string Class, ResultRow? Winner, ResultRow? RealWinner)> ClassWinners
-        => Rows.Where(r => r.Class != null).GroupBy(r => r.Class!.ToUpperInvariant().Replace(" ", ""))
-            .OrderBy(g => g.Min(r => r.YourRacePosition ?? int.MaxValue))
-            .Select(g => (g.First().Class!, g.FirstOrDefault(r => r.YourClassPosition == 1), g.FirstOrDefault(r => r.RealClassPosition == 1)))
-            .ToList();
-
     /// <summary>Finishing order of your race (driver names; the player under their seat's name).</summary>
     public List<string> Order => Rows.Where(r => r.YourRacePosition != null).OrderBy(r => r.YourRacePosition).Select(r => r.Driver).ToList();
 

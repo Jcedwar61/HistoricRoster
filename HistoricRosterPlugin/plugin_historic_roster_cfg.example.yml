@@ -3,7 +3,7 @@
 
 RosterFolder: rosters                 # roster JSON files + content_catalog.json
 CatalogFile: content_catalog.json
-ContentFolder: content                # server's AC content folder (cars/, tracks/)
+ContentFolder:                        # empty = the server's "content" folder (cars/, tracks/), else your Steam AC install
 EntryListPath:                        # empty = entry_list.ini of the running config
 ServerCfgPath:                        # empty = server_cfg.ini of the running config
 LoadTrack: true                       # switch TRACK / CONFIG_TRACK when loading a roster
@@ -14,7 +14,7 @@ MaxSlots: 0                           # 0 = track's pit box count
 MinYear: 1950
 MaxYear: 0                            # 0 = current year
 DownloadSearchUrl: https://www.overtake.gg/search/?q={query}&t=resource
-KunosContentUrl: https://store.steampowered.com/app/244210/Assetto_Corsa/
+KunosContentUrl: https://store.steampowered.com/dlc/244210/
 
 FallbackSkin: ""
 

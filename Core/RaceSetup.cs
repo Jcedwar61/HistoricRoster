@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace HistoricRosterPlugin;
 
@@ -253,7 +254,8 @@ public static class RealRaceTime
         s.UtcOffsetSeconds = c.UtcOffsetSeconds;
         s.TimeZone = c.TimeZone;
         s.WeatherFxType = c.WeatherFxType;
-        s.WeatherController = WeatherControllers.Preferred(acRoot, raceIniPath != null ? WeatherControllers.Current(raceIniPath) : null);
+        // (Once per setup: it reads race.ini, and this runs with every change of a setting.)
+        s.WeatherController ??= WeatherControllers.Preferred(acRoot, raceIniPath != null ? WeatherControllers.Current(raceIniPath) : null);
         s.AmbientTemperature = (int)Math.Round(c.AirTemp);
         s.RoadTemperature = s.AmbientTemperature + (c.IsNight ? 2 : c.RainMmPerHour > 0.2 ? 3 : 8);
     }
@@ -383,6 +385,21 @@ public static class RaceIniWriter
     /// <summary>The backup made by the last Write (null when there was no race.ini to back up).</summary>
     public static string? LastBackup { get; private set; }
 
+    /// <summary>Keeps the newest 20 backups: every race written makes one.</summary>
+    private static void RemoveOldBackups(string racePath)
+    {
+        var name = Path.GetFileName(racePath);
+        try
+        {
+            // The names sort by time.
+            foreach (var old in Directory.EnumerateFiles(Path.GetDirectoryName(Path.GetFullPath(racePath))!, name + ".*.bak")
+                         .Where(f => Regex.IsMatch(Path.GetFileName(f)[name.Length..], @"^\.\d{8}-\d{6}-\d{3}\.bak$"))
+                         .OrderDescending(StringComparer.Ordinal).Skip(20).ToList())
+                File.Delete(old);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* only tidying up */ }
+    }
+
     public static string Write(RaceSetup setup, string racePath)
     {
         var ini = File.Exists(racePath) ? IniDocument.Load(racePath) : new IniDocument();
@@ -397,6 +414,7 @@ public static class RaceIniWriter
         {
             LastBackup = $"{racePath}.{DateTime.Now:yyyyMMdd-HHmmss-fff}.bak";
             File.Copy(racePath, LastBackup, overwrite: true);
+            RemoveOldBackups(racePath);
         }
 
         ini.RemoveSections(s => s.StartsWith("CAR_", StringComparison.OrdinalIgnoreCase)
@@ -736,31 +754,5 @@ public static class AcLauncher
         if (LaunchViaContentManager(raceIniPath)) return "through Content Manager";
         Launch(acRoot);
         return "directly (Content Manager isn't installed)";
-    }
-}
-
-/// <summary>AC's three-letter nation codes (ac.NationCode) for the nationalities in the race data.</summary>
-public static class NationCodes
-{
-    private static readonly Dictionary<string, string> ByNationality = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ["British"] = "GBR", ["English"] = "GBR", ["Scottish"] = "GBR", ["Welsh"] = "GBR", ["Italian"] = "ITA",
-        ["French"] = "FRA", ["German"] = "DEU", ["East German"] = "DEU", ["Brazilian"] = "BRA", ["American"] = "USA",
-        ["Finnish"] = "FIN", ["Spanish"] = "ESP", ["Australian"] = "AUS", ["Japanese"] = "JPN", ["Austrian"] = "AUT",
-        ["Dutch"] = "NLD", ["Canadian"] = "CAN", ["Belgian"] = "BEL", ["Mexican"] = "MEX", ["Swedish"] = "SWE",
-        ["Swiss"] = "CHE", ["New Zealander"] = "NZL", ["Argentine"] = "ARG", ["Argentinian"] = "ARG", ["Monegasque"] = "MCO",
-        ["Danish"] = "DNK", ["Russian"] = "RUS", ["South African"] = "ZAF", ["Thai"] = "THA", ["Colombian"] = "COL",
-        ["Venezuelan"] = "VEN", ["Polish"] = "POL", ["Portuguese"] = "PRT", ["Chinese"] = "CHN", ["Irish"] = "IRL",
-        ["Indian"] = "IND", ["Chilean"] = "CHL", ["Hungarian"] = "HUN", ["Rhodesian"] = "ZWE", ["Malaysian"] = "MYS",
-        ["Indonesian"] = "IDN", ["Liechtensteiner"] = "LIE", ["Uruguayan"] = "URY", ["Czech"] = "CZE",
-    };
-
-    /// <summary>The code for a nationality ("French" → "FRA"); a three-letter code is kept as it is; null when unknown.</summary>
-    public static string? Of(string? nationality)
-    {
-        if (string.IsNullOrWhiteSpace(nationality)) return null;
-        var n = nationality.Trim();
-        if (ByNationality.TryGetValue(n, out var code)) return code;
-        return n.Length == 3 && n.All(char.IsLetter) ? n.ToUpperInvariant() : null;
     }
 }

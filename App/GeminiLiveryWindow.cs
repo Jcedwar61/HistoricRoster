@@ -55,7 +55,7 @@ public class GeminiLiveryWindow : Window
     private HashSet<string> _seen;
     private (string Png, GeminiImages.Canvas Canvas)? _current;
     private int _showing;
-    private bool _busy, _filling, _stopApi;
+    private bool _busy, _filling, _stopApi, _making, _closing;
 
     /// <summary>How many liveries were made.</summary>
     public int Made { get; private set; }
@@ -69,7 +69,7 @@ public class GeminiLiveryWindow : Window
         WindowStartupLocation = WindowStartupLocation.CenterOwner; ShowInTaskbar = false;
         SetResourceReference(BackgroundProperty, "Bg");
 
-        _rows = jobs.Select(j => new Row { Job = j, State = Directory.Exists(TargetOf(j)) ? "·" : "" }).ToList();
+        _rows = jobs.Select(j => new Row { Job = j, State = HasGenerated(j) ? "·" : "" }).ToList();
         _list.ItemsSource = _rows;
         _list.SelectionChanged += async (_, _) => await ShowAsync();
         _texture.SelectionChanged += async (_, _) => { if (!_filling) await ShowAsync(); };
@@ -132,6 +132,15 @@ public class GeminiLiveryWindow : Window
             _list.SelectedItem = _rows.FirstOrDefault(r => r.State.Length == 0) ?? _rows[0];
             _watch.Start();
         };
+        Closing += (_, e) =>
+        {
+            if (!_busy) return;
+            // A livery being made is finished first, so the race shows it; waiting for Google is not.
+            e.Cancel = true;
+            _closing = _stopApi = true;
+            if (_making) Say("Closing when this livery is finished ...", Ui.Muted);
+            else _cts.Cancel();
+        };
         Closed += (_, _) =>
         {
             _watch.Stop();
@@ -142,7 +151,12 @@ public class GeminiLiveryWindow : Window
     }
 
     private Row? Selected => _list.SelectedItem as Row;
-    private string TargetOf(Job j) => Path.Combine(_content, "cars", j.Model, "skins", LiveryGenerator.FolderName(j.Entry));
+
+    private bool HasGenerated(Job j)
+    {
+        var skins = Path.Combine(_content, "cars", j.Model, "skins");
+        return Directory.Exists(Path.Combine(skins, LiveryGenerator.FolderFor(skins, j.Entry)));
+    }
 
     private void Say(string text, Brush? color = null) { _status.Text = text; _status.Foreground = color ?? Ui.Ink; }
 
@@ -199,8 +213,8 @@ public class GeminiLiveryWindow : Window
     {
         var b = new BitmapImage();
         b.BeginInit();
-        b.CacheOption = BitmapCacheOption.OnLoad; // the file isn't kept open
-        b.UriSource = new Uri(path);
+        b.CacheOption = BitmapCacheOption.OnLoad;
+        b.StreamSource = new MemoryStream(File.ReadAllBytes(path)); // the file isn't kept open
         b.EndInit();
         b.Freeze();
         return b;
@@ -235,13 +249,16 @@ public class GeminiLiveryWindow : Window
 
     private async void Choose()
     {
-        if (_busy || _current == null || Selected == null) return;
+        if (_busy || _current == null || Selected is not { } row) return;
         var d = new Microsoft.Win32.OpenFileDialog
         {
-            Title = $"The image Gemini made for {Selected.Job.Entry.Driver}", Filter = "Images|*.png;*.jpg;*.jpeg;*.jfif;*.webp",
+            Title = $"The image Gemini made for {row.Job.Entry.Driver}", Filter = "Images|*.png;*.jpg;*.jpeg;*.jfif;*.webp",
             InitialDirectory = Directory.Exists(_downloads) ? _downloads : null,
         };
-        if (d.ShowDialog(this) == true) await ApplyAsync(d.FileName);
+        // A download picked up behind the dialog would go on to the next driver, who'd get this image.
+        _watch.Stop();
+        try { if (d.ShowDialog(this) == true && Selected == row) await ApplyAsync(d.FileName); }
+        finally { if (IsVisible) _watch.Start(); }
     }
 
     /// <summary>Makes the image the selected driver's livery and goes on to the next driver.</summary>
@@ -271,8 +288,14 @@ public class GeminiLiveryWindow : Window
         var job = row.Job;
         Say($"Making {job.Entry.Driver}'s livery ...", Ui.Muted);
         var progress = new Progress<string>(_ => { });
-        var r = await Task.Run(() => LiveryGenerator.Generate(_content, job.Model, job.BaseSkin, new[] { job.Entry }, progress, _cts.Token,
-            painted: new Dictionary<RosterEntry, LiveryGenerator.Painted> { [job.Entry] = new(texture, file, canvas) }));
+        LiveryGenerator.Result r;
+        _making = true;
+        try
+        {
+            r = await Task.Run(() => LiveryGenerator.Generate(_content, job.Model, job.BaseSkin, new[] { job.Entry }, progress, _cts.Token,
+                painted: new Dictionary<RosterEntry, LiveryGenerator.Painted> { [job.Entry] = new(texture, file, canvas) }));
+        }
+        finally { _making = false; }
         Made++;
         row.State = "✓";
         foreach (var n in r.Notes) _log(n);
@@ -295,6 +318,7 @@ public class GeminiLiveryWindow : Window
     {
         _busy = on;
         _list.IsEnabled = _texture.IsEnabled = _steps.IsEnabled = _api.IsEnabled = !on;
+        if (!on && _closing) Dispatcher.BeginInvoke(Close);
     }
 
     // ------------------------------------------------------------------ the paid way
@@ -302,6 +326,13 @@ public class GeminiLiveryWindow : Window
     private async Task PaintWithApiAsync()
     {
         if (_busy) return;
+        Busy(true); // (downloads aren't picked up behind the questions)
+        try { await PaintRestAsync(); }
+        finally { Busy(false); }
+    }
+
+    private async Task PaintRestAsync()
+    {
         var key = _ai.GeminiKey;
         if (string.IsNullOrWhiteSpace(key))
         {
@@ -315,7 +346,6 @@ public class GeminiLiveryWindow : Window
                                   "(prices: ai.google.dev/gemini-api/docs/pricing). You can stop after any image.",
                 "Paid Gemini API", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel) != MessageBoxResult.OK) return;
 
-        Busy(true);
         _stopApi = false;
         _stop.Visibility = Visibility.Visible;
         var made = 0;
@@ -341,11 +371,7 @@ public class GeminiLiveryWindow : Window
         }
         catch (OperationCanceledException) { return; }
         catch (Exception ex) { error = ex.Message; _log("Error: Gemini API: " + ex.Message); }
-        finally
-        {
-            _stop.Visibility = Visibility.Collapsed;
-            Busy(false);
-        }
+        finally { _stop.Visibility = Visibility.Collapsed; }
         Say($"{made} of {todo.Count} painted." + (error != null ? $" Stopped: {error}" : ""), error != null ? Ui.Bad : Ui.Ok);
     }
 }

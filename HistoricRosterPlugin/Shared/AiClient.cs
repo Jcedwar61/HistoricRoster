@@ -188,19 +188,21 @@ public class AiClient
 
             LastUsed = $"{ep.Name} ({ep.Model})";
             var any = false;
+            string? failed = null;
             using (resp)
             {
                 await using var s = await resp.Content.ReadAsStreamAsync(ct);
                 using var reader = new StreamReader(s, Encoding.UTF8);
-                while (await reader.ReadLineAsync(ct) is { } line)
+                while (true)
                 {
-                    if (!line.StartsWith("data:")) continue;
-                    var data = line[5..].Trim();
-                    if (data == "[DONE]") break;
                     string? piece = null;
                     var stop = false;
                     try
                     {
+                        if (await reader.ReadLineAsync(ct) is not { } line) break;
+                        if (!line.StartsWith("data:", StringComparison.Ordinal)) continue;
+                        var data = line[5..].Trim();
+                        if (data == "[DONE]") break;
                         var node = JsonNode.Parse(data) as JsonObject;
                         if (ep.Provider == AiProvider.Anthropic)
                         {
@@ -217,6 +219,12 @@ public class AiClient
                         else piece = Text((First(node?["choices"])?["delta"] as JsonObject)?["content"]);
                     }
                     catch (JsonException) { /* keep-alive or partial line */ }
+                    // Nothing shown yet: the next provider can still answer.
+                    catch (Exception ex) when (!any && !ct.IsCancellationRequested)
+                    {
+                        failed = ex is AiException ? ex.Message : $"{ep.Name}: {ex.Message}";
+                        break;
+                    }
                     if (stop) break;
                     if (string.IsNullOrEmpty(piece)) continue;
                     any = true;
@@ -224,7 +232,7 @@ public class AiClient
                 }
             }
             if (any) yield break;
-            errors.Add($"{ep.Name} returned no answer.");
+            errors.Add(failed ?? $"{ep.Name} returned no answer.");
         }
         throw new AiException(string.Join(" / ", errors));
     }
@@ -432,9 +440,9 @@ public class AiClient
     {
         if ((int)resp.StatusCode is not (429 or 503 or 529)) return null;
         // The services name the limit that was reached: a daily one comes back tomorrow, a limit of 0 never.
-        if (Regex.IsMatch(body, @"per[-_ ]?day|\b[RT]PD\b|limit: 0\b", RegexOptions.IgnoreCase) || body.Contains("insufficient_quota", StringComparison.OrdinalIgnoreCase)) return null;
+        if (Regex.IsMatch(body, @"per[-_ ]?day|\b[RT]PD\b|limit: 0\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) || body.Contains("insufficient_quota", StringComparison.OrdinalIgnoreCase)) return null;
         var wait = resp.Headers.RetryAfter?.Delta;
-        if (wait == null && Regex.Match(body, @"""retryDelay""\s*:\s*""([\d.]+)s""|(?:retry|try again) in ([\d.]+)s", RegexOptions.IgnoreCase) is { Success: true } m
+        if (wait == null && Regex.Match(body, @"""retryDelay""\s*:\s*""([\d.]+)s""|(?:retry|try again) in ([\d.]+)s", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) is { Success: true } m
             && double.TryParse(m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var s))
             wait = TimeSpan.FromSeconds(s);
         wait ??= TimeSpan.FromSeconds(20);

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
 using Serilog;
@@ -85,25 +86,23 @@ public class RosterStore
 
     public static bool IsCaptured(Roster r) => string.Equals(r.Category, CapturedCategory, StringComparison.OrdinalIgnoreCase);
 
-    public int DatabaseCount => Database().Count;
-
     public Roster? Get(string id)
     {
         id = id.Trim().ToLowerInvariant();
         if (!IsValidId(id)) return null;
         var path = Path.Combine(Folder, id + ".json");
-        if (File.Exists(path) && IsRosterFile(path)) return TryRead(path);
-        var fromDb = Database().FirstOrDefault(r => r.Id == id);
-        if (fromDb != null) return fromDb;
-        var captured = Path.Combine(CapturedFolder, id + ".json");
-        return File.Exists(captured) ? TryRead(captured) : null;
+        if (File.Exists(path) && IsRosterFile(path) && TryRead(path) is { } exact) return exact;
+        // The file's name can have capitals or spaces, which its id hasn't.
+        return List().FirstOrDefault(r => r.Id == id);
     }
 
     /// <summary>Rosters whose name, id, track, series or year contain every word of the query.</summary>
-    public IReadOnlyList<Roster> Find(string query)
+    public IReadOnlyList<Roster> Find(string query) => Find(List(), query);
+
+    public static IReadOnlyList<Roster> Find(IReadOnlyList<Roster> rosters, string query)
     {
         var words = query.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        return List().Where(r =>
+        return rosters.Where(r =>
         {
             var text = $"{r.Id} {r.Name} {r.Category} {r.Series} {r.Year} {r.Track?.Name}";
             return words.All(w => text.Contains(w, StringComparison.OrdinalIgnoreCase));
@@ -147,7 +146,10 @@ public class RosterStore
             Directory.CreateDirectory(folder);
             var baseId = IsValidId(roster.Id) ? roster.Id : RosterIds.Slugify(roster.Id.Length > 0 ? roster.Id : roster.Name);
             var id = baseId;
-            bool Taken(string x) => File.Exists(Path.Combine(Folder, x + ".json")) || File.Exists(Path.Combine(CapturedFolder, x + ".json"));
+            // By id, not by file name: "My race.json" has the id "my-race".
+            var taken = new[] { Folder, CapturedFolder }.Where(Directory.Exists)
+                .SelectMany(d => Directory.EnumerateFiles(d, "*.json")).Select(IdOf).ToHashSet();
+            bool Taken(string x) => taken.Contains(x);
             for (var i = 2; Taken(id); i++)
                 id = $"{baseId}-{i}";
             roster.Id = id;
@@ -160,10 +162,11 @@ public class RosterStore
     public List<SeatBooking> GetSeats()
     {
         var path = Path.Combine(Folder, SeatsFileName);
-        if (!File.Exists(path)) return new();
         try
         {
-            return JsonSerializer.Deserialize<List<SeatBooking>>(File.ReadAllText(path), RosterJson.Options) ?? new();
+            // Not while another thread replaces the file.
+            lock (_lock)
+                return File.Exists(path) ? JsonSerializer.Deserialize<List<SeatBooking>>(File.ReadAllText(path), RosterJson.Options) ?? new() : new();
         }
         catch (Exception ex)
         {
@@ -187,10 +190,10 @@ public class RosterStore
     public ActiveRoster? GetActive()
     {
         var path = Path.Combine(Folder, ActiveFileName);
-        if (!File.Exists(path)) return null;
         try
         {
-            return JsonSerializer.Deserialize<ActiveRoster>(File.ReadAllText(path), RosterJson.Options);
+            lock (_lock)
+                return File.Exists(path) ? JsonSerializer.Deserialize<ActiveRoster>(File.ReadAllText(path), RosterJson.Options) : null;
         }
         catch (Exception ex)
         {
@@ -207,14 +210,56 @@ public class RosterStore
         }
     }
 
-    private static Roster? TryRead(string path)
+    /// <summary>Keeps which race is active next to the backups of the server's files ("null" when there was none).</summary>
+    public void BackupActive(string stamp)
+    {
+        lock (_lock)
+        {
+            var path = Path.Combine(Folder, ActiveFileName);
+            WriteAtomic($"{path}.{stamp}.bak", File.Exists(path) ? File.ReadAllText(path) : "null");
+        }
+    }
+
+    /// <summary>Makes the race active again that was before; none when that isn't known (backups of older versions).</summary>
+    public void RestoreActive(string stamp)
+    {
+        lock (_lock)
+        {
+            var path = Path.Combine(Folder, ActiveFileName);
+            var backup = $"{path}.{stamp}.bak";
+            if (File.Exists(backup)) File.Copy(backup, path, overwrite: true);
+            else File.Delete(path);
+        }
+    }
+
+    /// <summary>The file name is the source of truth for the id: "My race.json" is "my-race".</summary>
+    private static string IdOf(string path)
+    {
+        var name = Path.GetFileNameWithoutExtension(path).ToLowerInvariant();
+        return IsValidId(name) ? name : RosterIds.Slugify(name);
+    }
+
+    private readonly ConcurrentDictionary<string, (DateTime Stamp, long Size, Roster? Roster)> _files = new();
+
+    /// <summary>One roster file, parsed again only when it changed. Null when it isn't valid.</summary>
+    private Roster? TryRead(string path)
+    {
+        var file = new FileInfo(path);
+        if (!file.Exists) return null;
+        var (stamp, size) = (file.LastWriteTimeUtc, file.Length);
+        if (_files.TryGetValue(path, out var known) && known.Stamp == stamp && known.Size == size) return known.Roster;
+        var roster = Read(path);
+        _files[path] = (stamp, size, roster);
+        return roster;
+    }
+
+    private static Roster? Read(string path)
     {
         try
         {
             var roster = JsonSerializer.Deserialize<Roster>(File.ReadAllText(path), RosterJson.Options);
             if (roster == null) return null;
-            // The file name is the source of truth for the id.
-            roster.Id = Path.GetFileNameWithoutExtension(path).ToLowerInvariant();
+            roster.Id = IdOf(path);
             if (string.IsNullOrWhiteSpace(roster.Name)) roster.Name = roster.Id;
             return roster;
         }

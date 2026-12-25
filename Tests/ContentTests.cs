@@ -101,6 +101,108 @@ public class ContentTests
     }
 
     [Fact]
+    public void YourPicks_InAFileThatCantBeRead_ArentOverwritten()
+    {
+        using var t = new TestFolder();
+        var ws = new Workspace(t.Content, t.Rosters);
+        File.WriteAllText(TrackChoices.PathIn(ws), "{ \"Tracks\": [ broken");
+        var track = new RosterTrack { Name = "Spa" };
+        Assert.False(TrackChoices.Has(ws, track));
+        Assert.Contains("can't be read", Assert.Throws<InvalidOperationException>(() => TrackChoices.Set(ws, track, "spa", null)).Message);
+        var e = new RosterEntry { Driver = "A", Car = "B" };
+        Assert.Throws<InvalidOperationException>(() => CarChoices.Set(ws, new Roster { Entries = new() { e } }, e, "b"));
+        Assert.Contains("broken", File.ReadAllText(TrackChoices.PathIn(ws)));
+    }
+
+    [Fact]
+    public void RemovingGeneratedLiveries_LeavesTheOthers()
+    {
+        using var t = new TestFolder();
+        t.AddCar("lotus_49", "Lotus 49", "clark", "hr_5_hill", "hr_5_hill_2");
+        Assert.Equal(2, Liveries.RemoveGenerated(t.Content, "lotus_49"));
+        Assert.Equal("clark", Assert.Single(ContentLibrary.Load(t.Content).Car("lotus_49")!.Skins).Folder);
+        Assert.Single(Directory.GetDirectories(Path.Combine(t.Content, "cars", "lotus_49", "skins")));
+    }
+
+    // ------------------------------------------------------------------ scanning and downloads
+
+    [Fact]
+    public void Scan_IsDoneAgain_WhenCarsOrRacesChange_OnlyThen()
+    {
+        using var t = new TestFolder();
+        t.AddCar("lotus_49", "Lotus 49", "clark");
+        var ws = new Workspace(t.Content, t.Rosters);
+        var log = new Progress<string>();
+        Assert.True(LibraryScanner.ScanIfChanged(ws, log));
+        Assert.False(LibraryScanner.ScanIfChanged(ws, log));
+        new RosterDatabase().Save(ws.DatabasePath);
+        Assert.True(LibraryScanner.ScanIfChanged(ws, log));
+        Assert.False(LibraryScanner.ScanIfChanged(ws, log));
+        // A car that is still being copied in is matched again when it's complete.
+        t.Write("assettocorsa/content/cars/lotus_72/data.acd");
+        Assert.True(LibraryScanner.ScanIfChanged(ws, log));
+        t.Write("assettocorsa/content/cars/lotus_72/ui/ui_car.json", """{"name":"Lotus 72","year":1970}""");
+        Assert.True(LibraryScanner.ScanIfChanged(ws, log));
+        Assert.False(LibraryScanner.ScanIfChanged(ws, log));
+        Assert.NotNull(ws.Library.Car("lotus_72")?.Year);
+    }
+
+    [Fact]
+    public void Downloads_AreGivenOnce_WhenTheyAreFinished()
+    {
+        using var t = new TestFolder();
+        var folder = Path.Combine(t.Root, "dl");
+        t.Write("dl/old.zip");
+        File.SetLastWriteTime(Path.Combine(folder, "old.zip"), DateTime.Now.AddHours(-1));
+        var d = new FinishedDownloads(folder);
+        t.Write("dl/a.zip", ""); // Firefox's placeholder
+        t.Write("dl/readme.txt");
+        Assert.Empty(d.Next());
+        Assert.Empty(d.Next());
+        t.Write("dl/a.zip", "part");
+        Assert.Empty(d.Next());
+        t.Write("dl/a.zip", "part and the rest");
+        Assert.Empty(d.Next());
+        Assert.EndsWith("a.zip", Assert.Single(d.Next()));
+        Assert.Empty(d.Next());
+        t.Write("dl/a.zip", "another file with the same name");
+        Assert.Empty(d.Next());
+        Assert.Single(d.Next());
+    }
+
+    [Fact]
+    public void Tracks_OvalsAndRoadCoursesStayApart()
+    {
+        using var t = new TestFolder();
+        foreach (var (folder, name) in new[] { ("ms_atlanta", "Atlanta Motor Speedway"), ("rt_road_atlanta", "Road Atlanta"), ("acu_interlagos", "Autodromo Jose Carlos Pace"), ("long_beach_street", "Long Beach Street Circuit") })
+            t.Write($"assettocorsa/content/tracks/{folder}/ui/ui_track.json", $$"""{"name":"{{name}}"}""");
+        ContentLibrary.Invalidate();
+        Roster R(string category, string name, string? key = null) => new() { Id = name, Name = name, Category = category, Track = new RosterTrack { Name = name, Key = key } };
+        var rules = TrackMatcher.Rules(ContentLibrary.Load(t.Content), new[]
+        {
+            R("NASCAR", "Atlanta Motor Speedway"), R("GT3", "Road Atlanta"), R("F1", "Autódromo José Carlos Pace", "interlagos"), R("IndyCar", "Texas Motor Speedway"),
+        }, new Progress<string>()).ToDictionary(r => r.Match[0], r => r.Folder);
+        Assert.Equal("ms_atlanta", rules["Atlanta Motor Speedway"]);
+        Assert.Equal("rt_road_atlanta", rules["Road Atlanta"]);
+        Assert.Equal("acu_interlagos", rules["Autódromo José Carlos Pace"]);
+        Assert.Equal(3, rules.Count);
+    }
+
+    [Fact]
+    public void Championship_YearComesFromItsOwnFolder_AndTracksMatchByName()
+    {
+        using var t = new TestFolder();
+        t.Write("assettocorsa/content/tracks/talladega/ui/ui_track.json", """{"name":"Talladega Superspeedway"}""");
+        ContentLibrary.Invalidate();
+        const string champ = """{"name":"Cup","opponents":[{"name":"PLAYER","car":"x"}],"rounds":[{"track":"talladega"}]}""";
+        Assert.Null(ChampionshipImporter.Read(t.Write("Backup 2019/champs/a.champ", champ))!.Year);
+        var file = t.Write("Backup 2019/Season 2021/a.champ", champ);
+        var race = new Roster { Id = "t", Name = "T", Category = "NASCAR", Year = 2021, Track = new RosterTrack { Name = "Talladega Superspeedway", Key = "nascar-track-14" }, Entries = new() { new() { Driver = "A" } } };
+        var rule = Assert.Single(ChampionshipImporter.Import(new[] { file }, t.Content, new[] { race }).Catalog.Tracks);
+        Assert.Equal("Talladega Superspeedway", Assert.Single(rule.Match));
+    }
+
+    [Fact]
     public void EveryRace_IsCheckedQuickly()
     {
         using var t = new TestFolder();

@@ -99,6 +99,8 @@ public static class AiStartTimes
                     return Parse(o).ToDictionary(x => x.Key, x => (x.Value.Time, (string?)null));
                 }, ep.Name, season.Key, log, lockObj);
                 var answers = await Task.WhenAll(webTask, memTask);
+                // With one service set up, the other answer is always empty.
+                var asked = (web != null || second != null ? 1 : 0) + (memory != null ? 1 : 0);
                 if (answers.All(a => a == null)) { Interlocked.Increment(ref failed); return; }
                 var w = answers[0] ?? new();
                 var m = answers[1] ?? new();
@@ -125,7 +127,7 @@ public static class AiStartTimes
                     var n = Apply(season, found);
                     changed += n;
                     total += n;
-                    if (answers.All(a => a != null) && n > 0) skip.Add("ai:f1-start-" + season.Key);
+                    if (answers.Count(a => a != null) == asked && n > 0) skip.Add("ai:f1-start-" + season.Key);
                     log.Report($"  F1 {season.Key}: {n} of {races.Count} start times" +
                                (sourced + agreed > 0 ? web == null ? "" : $" ({sourced} from web sources, {agreed} given by both)" : "") +
                                (open > 0 ? $", {open} unsure" : ""));

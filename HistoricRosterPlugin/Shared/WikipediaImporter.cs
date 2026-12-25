@@ -127,10 +127,10 @@ public class WikipediaImporter
     /// </summary>
     public static string? InfoboxDate(string html, int year, DayOfWeek? raceDay = null)
     {
-        var box = Regex.Match(html, "<table[^>]*class=\"[^\"]*infobox[^\"]*\".*?</table>", RegexOptions.Singleline | RegexOptions.IgnoreCase);
+        var box = Regex.Match(html, "<table[^>]*class=\"[^\"]*infobox[^\"]*\".*?</table>", RegexOptions.Singleline | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         if (box.Success)
         {
-            var row = Regex.Match(box.Value, @"<th[^>]*>\s*(?:<[^>]+>\s*)*Date\s*(?:<[^>]+>\s*)*</th>\s*<td[^>]*>(.*?)</td>", RegexOptions.Singleline | RegexOptions.IgnoreCase);
+            var row = Regex.Match(box.Value, @"<th[^>]*>\s*(?:<[^>]+>\s*)*Date\s*(?:<[^>]+>\s*)*</th>\s*<td[^>]*>(.*?)</td>", RegexOptions.Singleline | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
             if (row.Success && DateFromText(Regex.Replace(row.Groups[1].Value, "<[^>]+>", " "), year, raceDay) is { } d) return d;
         }
         var lead = Regex.Match(html, @"<p>(?:(?!</p>).)*?<b>.*?</p>", RegexOptions.Singleline);
@@ -173,10 +173,10 @@ public class WikipediaImporter
     {
         static string Plain(string v) => Regex.Replace(Regex.Replace(Regex.Replace(v, @"<ref[^>]*/>|<ref.*?</ref>", " ", RegexOptions.Singleline),
             @"\[\[(?:[^\]|]*\|)?([^\]]*)\]\]", "$1"), @"\{\{[^{}]*\}\}|'''|''", " ");
-        foreach (Match m in Regex.Matches(wikitext, @"^\s*\|\s*(?:full)?dates?\s*=\s*(.+)$", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+        foreach (Match m in Regex.Matches(wikitext, @"^\s*\|\s*(?:full)?dates?\s*=\s*(.+)$", RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
         {
             var v = m.Groups[1].Value;
-            var t = Regex.Match(v, @"\{\{\s*(?:start[ -]date|dts)[^|}]*\|\s*(\d{4})\s*\|\s*(\d{1,2})\s*\|\s*(\d{1,2})", RegexOptions.IgnoreCase);
+            var t = Regex.Match(v, @"\{\{\s*(?:start[ -]date|dts)[^|}]*\|\s*(\d{4})\s*\|\s*(\d{1,2})\s*\|\s*(\d{1,2})", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
             if (t.Success && int.TryParse(t.Groups[2].Value, out var mo) && int.TryParse(t.Groups[3].Value, out var d) && mo is >= 1 and <= 12)
             {
                 var y = int.Parse(t.Groups[1].Value);
@@ -397,8 +397,8 @@ public class WikipediaImporter
     /// <summary>Top-level "wikitable" tables, nested tables included in their parent's text.</summary>
     private static IEnumerable<string> ExtractTables(string html)
     {
-        var open = new Regex("<table\\b[^>]*>", RegexOptions.IgnoreCase);
-        var tag = new Regex("<(/?)table\\b[^>]*>", RegexOptions.IgnoreCase);
+        var open = new Regex("<table\\b[^>]*>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        var tag = new Regex("<(/?)table\\b[^>]*>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         var pos = 0;
         while (true)
         {
@@ -431,10 +431,10 @@ public class WikipediaImporter
     {
         // Drop nested tables (flag boxes etc.) and the outer table tag.
         var inner = tableHtml[(tableHtml.IndexOf('>') + 1)..^"</table>".Length];
-        inner = Regex.Replace(inner, "<table\\b.*?</table>", "", RegexOptions.Singleline | RegexOptions.IgnoreCase);
+        inner = Regex.Replace(inner, "<table\\b.*?</table>", "", RegexOptions.Singleline | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-        var rows = Regex.Matches(inner, "<tr\\b[^>]*>(.*?)</tr>", RegexOptions.Singleline | RegexOptions.IgnoreCase);
-        var cellRx = new Regex("<(th|td)\\b([^>]*)>(.*?)</\\1>", RegexOptions.Singleline | RegexOptions.IgnoreCase);
+        var rows = Regex.Matches(inner, "<tr\\b[^>]*>(.*?)</tr>", RegexOptions.Singleline | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        var cellRx = new Regex("<(th|td)\\b([^>]*)>(.*?)</\\1>", RegexOptions.Singleline | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
         List<string>? headers = null;
         var data = new List<List<string>>();
@@ -489,14 +489,14 @@ public class WikipediaImporter
 
     private static int Attr(string attrs, string name)
     {
-        var m = Regex.Match(attrs, name + "\\s*=\\s*\"?(\\d+)", RegexOptions.IgnoreCase);
+        var m = Regex.Match(attrs, name + "\\s*=\\s*\"?(\\d+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         return m.Success && int.TryParse(m.Groups[1].Value, out var v) && v > 0 ? Math.Min(v, 50) : 1;
     }
 
     private static string CellText(string html)
     {
         // Several drivers in one cell: separate lines, or the items of a list.
-        var text = Regex.Replace(html, "<br\\s*/?>|</li>\\s*(?=<li\\b)", " / ", RegexOptions.IgnoreCase);
+        var text = Regex.Replace(html, "<br\\s*/?>|</li>\\s*(?=<li\\b)", " / ", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         text = Regex.Replace(text, "<[^>]+>", "");
         text = WebUtility.HtmlDecode(text);
         text = Regex.Replace(text, "\\[\\d+\\]|\\[[a-z]\\]", "");

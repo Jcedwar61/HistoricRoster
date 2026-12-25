@@ -27,7 +27,8 @@ public class RosterController : ControllerBase
     [HttpGet("rosters")]
     public object Rosters(string? q = null, string? category = null, int offset = 0, int limit = 50)
     {
-        IEnumerable<Roster> rosters = string.IsNullOrWhiteSpace(q) ? _store.List() : _store.Find(q);
+        var all = _store.List();
+        IEnumerable<Roster> rosters = string.IsNullOrWhiteSpace(q) ? all : RosterStore.Find(all, q);
         if (!string.IsNullOrWhiteSpace(category))
             rosters = rosters.Where(r => string.Equals(r.Category, category, StringComparison.OrdinalIgnoreCase));
 
@@ -39,7 +40,7 @@ public class RosterController : ControllerBase
         return new
         {
             total = list.Count,
-            categories = _store.List().Select(r => r.Category).Where(c => c != null).Distinct().Order().ToList(),
+            categories = all.Select(r => r.Category).Where(c => c != null).Distinct().Order().ToList(),
             minYear = _configuration.MinYear,
             maxYear = _configuration.EffectiveMaxYear,
             rosters = list.Skip(Math.Max(0, offset)).Take(limit).Select(r => new

@@ -250,9 +250,9 @@
                             </Border>
 
                             <Border Grid.Column="2" Style="{StaticResource CardBorder}">
-                                <StackPanel x:Name="SettingsPanel">
+                                <StackPanel>
                                     <TextBlock Text="RACE SETTINGS" Style="{StaticResource CardTitle}"/>
-                                    <Grid>
+                                    <Grid x:Name="SettingsPanel">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="110"/>
                                             <ColumnDefinition Width="*"/>
@@ -471,7 +471,7 @@
                                                 </GridViewColumn.CellTemplate>
                                             </GridViewColumn>
                                             <GridViewColumn Header="NO." Width="48" DisplayMemberBinding="{Binding Number}"/>
-                                            <GridViewColumn Header="DRIVER" Width="180">
+                                            <GridViewColumn Header="DRIVER" Width="160">
                                                 <GridViewColumn.CellTemplate>
                                                     <DataTemplate>
                                                         <StackPanel>
@@ -481,7 +481,7 @@
                                                     </DataTemplate>
                                                 </GridViewColumn.CellTemplate>
                                             </GridViewColumn>
-                                            <GridViewColumn Header="CAR" Width="205">
+                                            <GridViewColumn Header="CAR" Width="196">
                                                 <GridViewColumn.CellTemplate>
                                                     <DataTemplate>
                                                         <StackPanel>
@@ -493,9 +493,9 @@
                                             </GridViewColumn>
                                             <GridViewColumn Header="LIVERY FOLDER" Width="118" DisplayMemberBinding="{Binding Livery}"/>
                                             <GridViewColumn x:Name="ClassColumn" Header="CLASS" Width="0" DisplayMemberBinding="{Binding Class}"/>
-                                            <GridViewColumn x:Name="RealResultColumn" Header="REAL RESULT" Width="84" DisplayMemberBinding="{Binding RealResult}"/>
-                                            <GridViewColumn Header="AI" Width="48" DisplayMemberBinding="{Binding AiText}"/>
-                                            <GridViewColumn Header="" Width="96">
+                                            <GridViewColumn x:Name="RealResultColumn" Header="REAL RESULT" Width="100" DisplayMemberBinding="{Binding RealResult}"/>
+                                            <GridViewColumn Header="AI" Width="46" DisplayMemberBinding="{Binding AiText}"/>
+                                            <GridViewColumn Header="" Width="78">
                                                 <GridViewColumn.CellTemplate>
                                                     <DataTemplate>
                                                         <TextBlock Text="{Binding Status}" Foreground="{Binding StatusBrush}" FontWeight="SemiBold" TextWrapping="Wrap"/>
@@ -513,7 +513,7 @@
                 <!-- Action bar -->
                 <Border x:Name="ActionBar" Grid.Row="1" Style="{StaticResource CardBorder}" Visibility="Collapsed" Padding="18,12" Margin="0,4,10,18">
                     <DockPanel>
-                        <Button x:Name="UndoButton" DockPanel.Dock="Left" Content="Undo" Style="{StaticResource SmallButton}" Margin="0,0,12,0"
+                        <Button x:Name="UndoButton" DockPanel.Dock="Left" Content="Undo" Style="{StaticResource SmallButton}" Margin="0,0,12,0" VerticalAlignment="Center"
                                 Visibility="Collapsed" Click="Undo_Click" ToolTip="Undo the last seat or car change in this race"/>
                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                             <Button x:Name="WriteButton" Content="Write to Assetto Corsa" Click="Write_Click"

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace HistoricRosterPlugin;
 
@@ -72,8 +73,6 @@ public record RosterContent(Roster Roster, ResolvedTrack? Track, IReadOnlyList<R
         return list;
     }
 
-    /// <summary>Entries that can be driven: their real car is installed.</summary>
-    public IEnumerable<ResolvedCar> Ready => Cars.Where(c => c.Installed);
 }
 
 /// <summary>
@@ -89,8 +88,6 @@ public class ContentResolver
     {
         _options = options;
     }
-
-    public string ContentFolder => _options.ContentFolder;
 
     /// <summary>Installed cars/tracks index (used to pick the right livery of the real car).</summary>
     public ContentLibrary? Library => Directory.Exists(Path.Combine(_options.ContentFolder, "cars"))
@@ -145,10 +142,12 @@ public class ContentResolver
     private static void MakeExact(ContentCatalog picks)
     {
         foreach (var car in picks.Cars) car.Exact = true;
-        foreach (var track in picks.Tracks)
-            track.Exclude ??= new[] { "road course", "roval", "homestead" }
-                .Where(w => !track.Match.Any(m => TextFold.Contains(m, w))).ToList();
+        foreach (var track in picks.Tracks) track.Exclude ??= OtherVersions(track.Match);
     }
+
+    /// <summary>What a rule for these circuits must not catch: the road course of an oval, or another place with its name in it.</summary>
+    public static List<string> OtherVersions(IReadOnlyCollection<string> match)
+        => new[] { "road course", "roval", "homestead" }.Where(w => !match.Any(m => TextFold.Contains(m, w))).ToList();
 
     /// <summary>Resolves a roster. Pass a catalog loaded once with <see cref="LoadCatalog"/> when resolving many rosters.</summary>
     public RosterContent Resolve(Roster roster, ContentCatalog? preloadedCatalog = null)
@@ -172,7 +171,8 @@ public class ContentResolver
             return there;
         }
 
-        var rules = seasonRules.Where(r => r.Matches(roster.Category, roster.Year, entry)).ToList();
+        HashSet<string>? words = null;
+        var rules = seasonRules.Where(r => r.Matches(roster.Category, roster.Year, entry, ref words)).ToList();
         // The entry's own model wins; otherwise the first catalog rule naming an INSTALLED AC folder of this real car,
         // else the first rule naming any folder (reported as missing).
         var modelRule = Clean(entry.Model) == null
@@ -232,6 +232,9 @@ public class ContentResolver
         return host;
     }
 
+    /// <summary>What AssettoServer puts in front of the track ("csp/2144/../monza"): races captured by older versions have it.</summary>
+    private static readonly Regex CspPrefix = new(@"^csp/\d+/\.\.(?:/\w+/\.\.)?/", RegexOptions.CultureInvariant);
+
     private ResolvedTrack ResolveTrack(RosterTrack track, int? year, string? category, ContentCatalog catalog)
     {
         var rules = catalog.Tracks.Where(r => r.Matches(track, year, category)).ToList();
@@ -243,7 +246,7 @@ public class ContentResolver
             : null;
         // A link-only rule (no folder) still provides the download page for the real circuit.
         var rule = folderRule ?? rules.FirstOrDefault();
-        var folder = Clean(track.Folder) ?? Clean(folderRule?.Folder);
+        var folder = Clean(CspPrefix.Replace(track.Folder ?? "", "")) ?? Clean(folderRule?.Folder);
         // Only take the rule's layout when the folder also came from the rule.
         var layout = Clean(track.Folder) != null ? Clean(track.Layout) : Clean(track.Layout) ?? Clean(folderRule?.Layout);
         var kunos = folderRule?.Kunos == true || (folder?.StartsWith("ks_", StringComparison.OrdinalIgnoreCase) ?? false);

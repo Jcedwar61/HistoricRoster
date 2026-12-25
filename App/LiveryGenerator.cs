@@ -29,12 +29,12 @@ public static class LiveryGenerator
     /// <summary>Texture names that are not paint (normal, spec, AO maps, glass...) and are copied unchanged.</summary>
     private static readonly Regex NotPaint = new(
         @"(^|[_\-\s.])(nm|normal|norm|nrm|n|map|maps|txmaps|spec|specular|ao|occ|occlusion|detail|glass|dirt|damage|mask|rough|roughness|metal|metallic|bump|height)($|[_\-\s.\d])",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     /// <summary>Textures that hold just the race number (number panels, plates, decals): repainted with the driver's number.</summary>
     private static readonly Regex NumberTexture = new(
         @"(?<![a-z])(race|driver_?|car_?)?(num|nums|number|numbers|numberplate|numberplates|digit|digits|dorsal)(?![a-z])",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     public record Result(List<string> Created, List<string> Notes);
 
@@ -85,11 +85,35 @@ public static class LiveryGenerator
         return (frame.PixelWidth, frame.PixelHeight);
     }
 
+    /// <summary>
+    /// The folder a driver's generated livery goes in. Two drivers can share a number and a surname (brothers, a car
+    /// shared in turns, another season): a folder of another driver's isn't used, the name gets a number then.
+    /// </summary>
+    public static string FolderFor(string skins, RosterEntry e, IReadOnlyCollection<string>? taken = null)
+    {
+        var name = FolderName(e);
+        for (var n = 1; ; n++)
+        {
+            var folder = n == 1 ? name : $"{name}_{n}";
+            if (taken?.Contains(folder, StringComparer.OrdinalIgnoreCase) == true) continue;
+            if (ReadUiSkin(Path.Combine(skins, folder), "drivername") is { } owner && !owner.Equals(e.Driver, StringComparison.OrdinalIgnoreCase)) continue;
+            return folder;
+        }
+    }
+
     /// <param name="realHues">Optional: each driver's real livery colour (hue), e.g. from the AI; null entries get a colour of their own.</param>
     /// <param name="painted">Optional: the drivers whose main texture was painted by Gemini.</param>
     public static Result Generate(string content, string model, string baseSkin, IReadOnlyList<RosterEntry> drivers,
         IProgress<string> log, CancellationToken ct, IReadOnlyDictionary<string, double?>? realHues = null,
         IReadOnlyDictionary<RosterEntry, Painted>? painted = null)
+    {
+        try { return Make(content, model, baseSkin, drivers, log, ct, realHues, painted); }
+        finally { ContentLibrary.Invalidate(); } // (also when stopped halfway: some are made)
+    }
+
+    private static Result Make(string content, string model, string baseSkin, IReadOnlyList<RosterEntry> drivers,
+        IProgress<string> log, CancellationToken ct, IReadOnlyDictionary<string, double?>? realHues,
+        IReadOnlyDictionary<RosterEntry, Painted>? painted)
     {
         var created = new List<string>();
         var notes = new List<string>();
@@ -117,7 +141,7 @@ public static class LiveryGenerator
             }
             catch (Exception ex) { notes.Add($"{name}: couldn't read ({ex.Message}), copied unchanged."); }
         }
-        var baseNumber = ReadUiSkinNumber(source);
+        var baseNumber = ReadUiSkin(source, "number")?.TrimStart('#');
         if (numbers.Count > 0)
             log.Report($"Race-number textures of {baseSkin}: {string.Join(", ", numbers.Keys.Select(Path.GetFileName))}; each driver's number is painted on them.");
         else
@@ -139,9 +163,7 @@ public static class LiveryGenerator
         {
             ct.ThrowIfCancellationRequested();
             var e = drivers[i];
-            var folder = FolderName(e);
-            // Two drivers can share a number and a surname (brothers, a car shared in turns).
-            for (var n = 2; created.Contains(folder, StringComparer.OrdinalIgnoreCase); n++) folder = $"{FolderName(e)}_{n}";
+            var folder = FolderFor(skins, e, created);
             var target = Path.Combine(skins, folder);
             log.Report($"Making a livery for {e.Driver}{(e.Number != null ? " #" + e.Number : "")} ({i + 1}/{drivers.Count}) ...");
             // The Gemini image, cut to the texture, with the texture's own alpha (the paint's shine).
@@ -189,7 +211,7 @@ public static class LiveryGenerator
                     else File.Copy(f, dest, overwrite: true);
                 }
                 WriteUiSkin(making, e);
-                if (Directory.Exists(target)) Directory.Delete(target, recursive: true);
+                Liveries.Remove(target); // the one made before
                 Directory.Move(making, target);
             }
             catch
@@ -199,20 +221,19 @@ public static class LiveryGenerator
             }
             created.Add(folder);
         }
-        ContentLibrary.Invalidate();
         return new Result(created, notes);
     }
 
-    /// <summary>The race number in a livery's ui_skin.json (string or number), or null.</summary>
-    private static string? ReadUiSkinNumber(string skinFolder)
+    /// <summary>A text or number in a livery's ui_skin.json, or null.</summary>
+    private static string? ReadUiSkin(string skinFolder, string field)
     {
         try
         {
             var path = Path.Combine(skinFolder, "ui_skin.json");
             if (!File.Exists(path)) return null;
-            if (AcUiFile.Read(path) is not { ValueKind: JsonValueKind.Object } ui || !ui.TryGetProperty("number", out var n)) return null;
+            if (AcUiFile.Read(path) is not { ValueKind: JsonValueKind.Object } ui || !ui.TryGetProperty(field, out var n)) return null;
             var s = n.ValueKind == JsonValueKind.Number ? n.GetRawText() : n.ValueKind == JsonValueKind.String ? n.GetString() : null;
-            return string.IsNullOrWhiteSpace(s) ? null : s.Trim().TrimStart('#');
+            return string.IsNullOrWhiteSpace(s) ? null : s.Trim();
         }
         catch { return null; }
     }
@@ -221,7 +242,7 @@ public static class LiveryGenerator
                                                  || name.Equals("livery.png", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>"hr_12_queen": generated, the number, the surname.</summary>
-    public static string FolderName(RosterEntry e)
+    private static string FolderName(RosterEntry e)
     {
         var surname = DriverNames.Surname(e.Driver.Split('/')[0]) is { Length: > 0 } name ? name : "driver";
         var slug = RosterIds.Slugify($"{e.Number} {surname}").Replace('-', '_');

@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+
 namespace HistoricRosterPlugin;
 
 /// <summary>
@@ -26,12 +28,16 @@ public class StandInPicker
         }
     }
 
+    private static readonly ConcurrentDictionary<(string Class, int? Year), string?> Classes = new();
+
     /// <summary>The class a stand-in must have: the entry's own class in multi-class races, else the race's series.</summary>
     public static string? ClassOf(Roster roster, RosterEntry entry)
     {
         if (!string.IsNullOrWhiteSpace(entry.Class))
         {
-            var fromClass = ContentLibrary.Classify(entry.Class!, null, Array.Empty<string>(), null, roster.Year);
+            // Asked for every missing car of every race, with few different classes.
+            var fromClass = Classes.GetOrAdd((entry.Class!, roster.Year),
+                static k => ContentLibrary.Classify(k.Class, null, Array.Empty<string>(), null, k.Year));
             if (fromClass != null) return fromClass;
         }
         return roster.Category;
@@ -39,7 +45,7 @@ public class StandInPicker
 
     /// <summary>True when at least one installed car of the entry's class exists.</summary>
     public static bool CanStandIn(Roster roster, RosterEntry entry, ContentLibrary library)
-        => ClassOf(roster, entry) is { } cls && library.Cars.Any(c => string.Equals(c.Category, cls, StringComparison.OrdinalIgnoreCase));
+        => ClassOf(roster, entry) is { } cls && library.Categories.Contains(cls);
 
     public ResolvedCar? Pick(ResolvedCar missing)
     {

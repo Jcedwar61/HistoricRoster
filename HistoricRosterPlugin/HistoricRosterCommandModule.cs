@@ -458,7 +458,7 @@ public class HistoricRosterCommandModule : ACModuleBase
     {
         if (Client != null)
         {
-            Reply(message);
+            foreach (var part in ChatParts(message)) Reply(part);
             return;
         }
 
@@ -476,6 +476,20 @@ public class HistoricRosterCommandModule : ACModuleBase
         }
         _rconChars += ascii.Length + 1;
         Reply(ascii);
+    }
+
+    /// <summary>A chat message holds at most 255 characters; longer ones are split at a space.</summary>
+    private static IEnumerable<string> ChatParts(string message)
+    {
+        const int max = 250;
+        while (message.Length > max)
+        {
+            var cut = message.LastIndexOf(' ', max);
+            if (cut < max / 2) cut = max;
+            yield return message[..cut];
+            message = message[cut..].TrimStart();
+        }
+        yield return message;
     }
 
     private bool CheckYear(int year)

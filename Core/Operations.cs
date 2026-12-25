@@ -134,7 +134,7 @@ public static class DatabaseBuilder
                     foreach (var race in races.Where(r => DateTime.TryParse(r.Date, CultureInfo.InvariantCulture, out var d) && d < DateTime.UtcNow.Date))
                     {
                         var feedId = $"{y}/{s}/{race.Key}";
-                        if (!o.Refresh && knownFeed.Contains(feedId)) continue;
+                        if (!o.Refresh && (knownFeed.Contains(feedId) || skip.Contains("nascar:" + feedId))) continue;
                         try
                         {
                             var imported = await nascar.ImportAsync(y, s, int.Parse(race.Key, CultureInfo.InvariantCulture), ct);
@@ -146,6 +146,11 @@ public static class DatabaseBuilder
                             knownFeed.Add(feedId);
                         }
                         catch (OperationCanceledException) { throw; }
+                        catch (NoResultsException)
+                        {
+                            // Still none after two weeks: it was cancelled, and isn't asked for again.
+                            if (DateTime.Parse(race.Date!, CultureInfo.InvariantCulture) < DateTime.UtcNow.AddDays(-14)) skip.Add("nascar:" + feedId);
+                        }
                         catch (Exception ex) { failures++; log.Report($"  {race.Name}: {ex.Message}"); }
                         await Task.Delay(250, ct);
                     }
@@ -418,7 +423,7 @@ public static class LibraryScanner
                                        // 6: more F1 teams, F1 chassis codes over seasons, folder words, a season earlier, GT1/GT2 kept apart
     private const string StampFile = "_library_scan.json";
 
-    private record ScanStamp(string ContentFolder, DateTime CarsUtc, DateTime TracksUtc, int Cars, int Tracks, int Version);
+    private record ScanStamp(string ContentFolder, DateTime CarsUtc, DateTime TracksUtc, int Cars, int Tracks, DateTime RacesUtc, int Version);
 
     private static ScanStamp CurrentStamp(Workspace ws)
     {
@@ -426,12 +431,13 @@ public static class LibraryScanner
         var tracks = Path.Combine(ws.ContentFolder, "tracks");
         int Count(string dir) => Directory.Exists(dir) ? Directory.EnumerateDirectories(dir).Count() : 0;
         DateTime Time(string dir) => Directory.Exists(dir) ? Directory.GetLastWriteTimeUtc(dir) : DateTime.MinValue;
-        return new ScanStamp(ws.ContentFolder, Time(cars), Time(tracks), Count(cars), Count(tracks), ScanVersion);
+        return new ScanStamp(ws.ContentFolder, Time(cars), Time(tracks), Count(cars), Count(tracks),
+            File.Exists(ws.DatabasePath) ? File.GetLastWriteTimeUtc(ws.DatabasePath) : DateTime.MinValue, ScanVersion);
     }
 
     /// <summary>
     /// Re-matches your cars AND tracks when either folder changed since the last scan (a car or track added or
-    /// removed), when the matching logic was updated, or when there is no scan yet. Returns true when it scanned.
+    /// removed), when the race database did (its circuits are what tracks are matched to), when the matching logic was updated, or when there is no scan yet. Returns true when it scanned.
     /// </summary>
     public static bool ScanIfChanged(Workspace ws, IProgress<string> log)
     {
@@ -440,13 +446,30 @@ public static class LibraryScanner
         ScanStamp? last = null;
         try { if (File.Exists(path)) last = JsonSerializer.Deserialize<ScanStamp>(File.ReadAllText(path), RosterJson.Options); } catch { }
         if (last == now && File.Exists(Path.Combine(ws.RostersFolder, CatalogFile))) return false;
-        log.Report(last == null ? "Matching your installed cars and tracks to the real ones ..." : "Your cars or tracks changed: matching them again ...");
+        log.Report(last == null ? "Matching your installed cars and tracks to the real ones ..." : "Your cars, tracks or races changed: matching them again ...");
         Scan(ws, log);
         return true;
     }
 
+    /// <summary>
+    /// A car or track is still being copied in: its folder is new and has no ui file yet. (The cars and tracks folders'
+    /// times only change when it's added, not while it fills.)
+    /// </summary>
+    private static bool StillCopying(Workspace ws)
+    {
+        var recent = DateTime.UtcNow.AddMinutes(-30);
+        IEnumerable<DirectoryInfo> New(string kind) => new DirectoryInfo(Path.Combine(ws.ContentFolder, kind)) is { Exists: true } d
+            ? d.EnumerateDirectories().Where(x => x.CreationTimeUtc > recent) : Array.Empty<DirectoryInfo>();
+        return New("cars").Any(d => !File.Exists(Path.Combine(d.FullName, "ui", "ui_car.json")))
+               || New("tracks").Any(d => !Directory.Exists(Path.Combine(d.FullName, "ui")));
+    }
+
     public static void Scan(Workspace ws, IProgress<string> log, int maxCars = 40)
     {
+        // As it is before reading: what changes meanwhile is noticed next time. And always read afresh.
+        var stamp = CurrentStamp(ws);
+        var copying = StillCopying(ws);
+        ContentLibrary.Invalidate();
         var lib = ws.Library;
         log.Report($"Scanned {ws.ContentFolder}: {lib.Cars.Count} cars, {lib.Tracks.Count} track layouts.");
 
@@ -511,14 +534,16 @@ public static class LibraryScanner
         rules.AddRange(StockCars.Rules(stock));
         // Exact-season rules first, and track-type versions before the general version of a car.
         rules = rules.OrderByDescending(r => r.YearFrom == r.YearTo ? 1 : 0).ThenByDescending(r => r.Tracks != null ? 1 : 0).ToList();
-        if (skipped > 0) log.Report($"{skipped} race cars have no year or recognisable model in ui_car.json; add catalog rules for them by hand.");
+        if (skipped > 0) log.Report($"{skipped} race car{(skipped == 1 ? " has" : "s have")} no year or recognisable model in ui_car.json; add catalog rules for them by hand.");
 
         var trackRules = TrackMatcher.Rules(lib, ws.LoadRosters(), log);
 
         AppData.WriteText(Path.Combine(ws.RostersFolder, CatalogFile),
             "// Written by a library scan of " + ws.ContentFolder.Replace('\\', '/') + ". It's redone automatically when your cars or tracks change.\n" +
             JsonSerializer.Serialize(new ContentCatalog { Cars = rules, Tracks = trackRules }, RosterJson.Options));
-        AppData.Save(Path.Combine(ws.RostersFolder, StampFile), CurrentStamp(ws));
+        var stampPath = Path.Combine(ws.RostersFolder, StampFile);
+        if (!copying) AppData.Save(stampPath, stamp);
+        else if (File.Exists(stampPath)) File.Delete(stampPath); // matched again next time
         log.Report($"Matched {rules.Select(r => r.Model).Distinct().Count()} installed cars and {trackRules.Count} real circuits to your installed content.");
 
         // Rosters built from installed cars and their liveries (driver/number/team from ui_skin.json).
@@ -570,6 +595,34 @@ public record GetOptions
     public string DownloadsFolder { get; init; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
 }
 
+/// <summary>The archives that finish downloading into a folder from now on, each given once.</summary>
+public class FinishedDownloads(string folder)
+{
+    private readonly DateTime _start = DateTime.Now.AddSeconds(-5);
+    private readonly Dictionary<string, (long Size, DateTime Written)> _seen = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<(string, long, DateTime)> _done = new();
+
+    /// <summary>Call this every few seconds: a file is finished when it hasn't changed since the call before.</summary>
+    public List<string> Next()
+    {
+        var finished = new List<string>();
+        if (!Directory.Exists(folder)) return finished;
+        foreach (var file in Directory.EnumerateFiles(folder))
+        {
+            if (!ArchiveInstaller.ArchiveExtensions.Contains(Path.GetExtension(file).ToLowerInvariant())) continue;
+            var info = new FileInfo(file);
+            // Firefox keeps an empty file with the final name while it downloads into a .part file.
+            if (!info.Exists || info.Length == 0 || info.LastWriteTime < _start) continue;
+            var now = (info.Length, info.LastWriteTimeUtc);
+            var same = _seen.TryGetValue(file, out var before) && before == now;
+            _seen[file] = now;
+            // (By size and time too: a second download can have the same name.)
+            if (same && _done.Add((file, now.Length, now.LastWriteTimeUtc))) finished.Add(file);
+        }
+        return finished;
+    }
+}
+
 /// <summary>
 /// Gets real cars/tracks: direct archive links are downloaded and installed; other pages (overtake.gg needs your
 /// login) open in the browser and archives you download are installed from the Downloads folder as they finish.
@@ -616,23 +669,14 @@ public static class ContentGetter
         if (opened == 0 || o.WatchMinutes <= 0) return Left().Count;
 
         log.Report($"Download the files in your browser. Watching {o.DownloadsFolder} for {o.WatchMinutes} min; archives are installed as they arrive.");
-        var start = DateTime.Now.AddSeconds(-5);
-        var done = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var sizes = new Dictionary<string, long>();
+        var downloads = new FinishedDownloads(o.DownloadsFolder);
         var until = DateTime.Now.AddMinutes(o.WatchMinutes);
         while (DateTime.Now < until)
         {
             await Task.Delay(3000, ct);
-            if (!Directory.Exists(o.DownloadsFolder)) continue;
-            foreach (var file in Directory.EnumerateFiles(o.DownloadsFolder))
+            foreach (var file in downloads.Next())
             {
-                if (done.Contains(file) || !ArchiveInstaller.ArchiveExtensions.Contains(Path.GetExtension(file).ToLowerInvariant())) continue;
-                var info = new FileInfo(file);
-                if (info.LastWriteTime < start) continue;
-                // Wait until the size stops changing (download finished).
-                if (!sizes.TryGetValue(file, out var last) || last != info.Length) { sizes[file] = info.Length; continue; }
-                done.Add(file);
-                log.Report($"Installing {info.Name} ...");
+                log.Report($"Installing {Path.GetFileName(file)} ...");
                 Report(ArchiveInstaller.Install(file, targets, o.Overwrite), log);
                 var left = Left();
                 log.Report(left.Count == 0 ? "Everything is installed." : $"Still missing: {string.Join(", ", left.Select(i => i.Folder ?? i.Label))}");

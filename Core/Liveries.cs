@@ -45,34 +45,26 @@ public static class Liveries
         foreach (var need in needs)
         {
             var source = Sources(resolver, need, roster).First();
-            log.Report($"Opening a livery search for the {need.CarName} ({need.Without.Count} driver(s) without their own livery): {source.Name}");
+            log.Report($"Opening a livery search for the {need.CarName} ({need.Without.Count} driver{(need.Without.Count == 1 ? "" : "s")} without their own livery): {source.Name}");
             if (WebLinks.Open(source.Url) is { } problem) log.Report(problem);
         }
         var target = needs.Count == 1 ? needs[0].Model : null;
         log.Report($"Download the livery packs in your browser. Watching {downloads} for {watchMinutes} min; they are installed as they arrive.");
 
-        var start = DateTime.Now.AddSeconds(-5);
-        var done = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var sizes = new Dictionary<string, long>();
+        var finished = new FinishedDownloads(downloads);
         var installed = 0;
         var until = DateTime.Now.AddMinutes(watchMinutes);
         while (DateTime.Now < until)
         {
             await Task.Delay(3000, ct);
-            if (!Directory.Exists(downloads)) continue;
-            foreach (var file in Directory.EnumerateFiles(downloads))
+            foreach (var file in finished.Next())
             {
-                if (done.Contains(file) || !ArchiveInstaller.ArchiveExtensions.Contains(Path.GetExtension(file).ToLowerInvariant())) continue;
-                var info = new FileInfo(file);
-                if (info.LastWriteTime < start) continue;
-                if (!sizes.TryGetValue(file, out var last) || last != info.Length) { sizes[file] = info.Length; continue; }
-                done.Add(file);
-                log.Report($"Installing {info.Name} ...");
+                log.Report($"Installing {Path.GetFileName(file)} ...");
                 var r = ArchiveInstaller.Install(file, new[] { content }, overwrite: false, liveryCar: target);
                 ContentGetter.Report(r, log);
                 installed += r.Skins?.Count ?? 0;
                 var left = stillWithout();
-                log.Report(left == 0 ? "Every driver has a livery of their own now." : $"{left} driver(s) still without their own livery.");
+                log.Report(left == 0 ? "Every driver has a livery of their own now." : $"{left} driver{(left == 1 ? "" : "s")} still without their own livery.");
                 if (left == 0) return installed;
             }
         }
@@ -86,12 +78,23 @@ public static class Liveries
         var skins = Path.Combine(content, "cars", model, "skins");
         if (!Directory.Exists(skins)) return 0;
         var n = 0;
-        foreach (var dir in Directory.EnumerateDirectories(skins, GeneratedPrefix + "*"))
+        Exception? failed = null;
+        foreach (var dir in Directory.EnumerateDirectories(skins, GeneratedPrefix + "*").ToList())
         {
-            Directory.Delete(dir, recursive: true);
-            n++;
+            try { Remove(dir); n++; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { failed = ex; } // the others still go
         }
-        if (n > 0) ContentLibrary.Invalidate();
-        return n;
+        ContentLibrary.Invalidate();
+        return failed == null ? n : throw new IOException(failed.Message, failed);
+    }
+
+    /// <summary>Deletes a livery folder whole or not at all: one with a file in use can't be renamed, so it stays complete.</summary>
+    public static void Remove(string dir)
+    {
+        if (!Directory.Exists(dir)) return;
+        var going = $"{dir}.hr-old";
+        if (Directory.Exists(going)) Directory.Delete(going, recursive: true);
+        Directory.Move(dir, going);
+        Directory.Delete(going, recursive: true);
     }
 }

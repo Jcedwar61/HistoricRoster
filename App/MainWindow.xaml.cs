@@ -30,6 +30,8 @@ public partial class MainWindow : Window
     private Conditions? _cond;
     private string? _condWeather;
     private bool _condLoading;
+    /// <summary>The race whose real conditions were looked up, found or not.</summary>
+    private string? _condFor;
     private string? _preferredDriver;
     // True while the window is being built or filled by code: control events are ignored then
     // (sliders fire ValueChanged during InitializeComponent, before later controls exist).
@@ -72,6 +74,12 @@ public partial class MainWindow : Window
         {
             CheckForResult();
             if (_opened) await RescanIfChangedAsync();
+        };
+
+        _openRace.Tick += (_, _) =>
+        {
+            _openRace.Stop();
+            if (RaceList.SelectedItem is RaceItem item && !ReferenceEquals(_current, item)) ShowRace(item);
         };
 
         _updatingUi = true;
@@ -206,6 +214,7 @@ public partial class MainWindow : Window
         if (_ws.LinkedCars.Count > 0)
             Log($"Linked {_ws.LinkedCars.Count} car(s) from another Assetto Corsa install into {_ws.ContentFolder}\\cars " +
                 $"(nothing copied): {string.Join(", ", _ws.LinkedCars)}.");
+        _condFor = null; // looked up again with this install's weather and track
         _resolver = _ws.CreateResolver();
         _apps = CompanionApps.Detect(_ws.AcRoot);
         var lib = await Task.Run(() => _ws.Library);
@@ -226,22 +235,28 @@ public partial class MainWindow : Window
     /// <summary>The Assetto Corsa folder is open and its races are loaded.</summary>
     private bool _opened;
     private bool _rescanning;
+    /// <summary>The running job installs cars and tracks.</summary>
+    private bool _installing;
 
     /// <summary>
     /// Cars or tracks added while the program is open (downloaded, installed with Content Manager): when you come
     /// back to the window, match them again and refresh the races, so a new mod is found without restarting.
+    /// True when it did.
     /// </summary>
-    private async Task RescanIfChangedAsync()
+    private async Task<bool> RescanIfChangedAsync()
     {
-        if (_ws == null || _rescanning || _cts != null) return;
+        // (Not during a job, except one that installs content: it can watch your Downloads folder for half an hour.)
+        if (_ws == null || _rescanning || (_cts != null && !_installing)) return false;
         _rescanning = true;
         try
         {
             var ws = _ws;
             var scanLog = new Progress<string>(m => { Log(m); SetStatus(m); });
-            if (await Task.Run(() => LibraryScanner.ScanIfChanged(ws, scanLog))) await LoadRacesAsync();
+            if (!await Task.Run(() => LibraryScanner.ScanIfChanged(ws, scanLog))) return false;
+            await LoadRacesAsync();
+            return true;
         }
-        catch (Exception ex) { Log("Couldn't match your cars and tracks: " + ex.Message); }
+        catch (Exception ex) { Log("Couldn't match your cars and tracks: " + ex.Message); return false; }
         finally { _rescanning = false; }
     }
 
@@ -280,7 +295,7 @@ public partial class MainWindow : Window
         {
             if (again == null || ReferenceEquals(RaceList.SelectedItem, again)) return;
             RaceList.SelectedItem = again;
-            RaceList.ScrollIntoView(again);
+            ScrollToRace(again);
         }
         Reselect();
         await ComputeReadinessAsync();
@@ -299,10 +314,10 @@ public partial class MainWindow : Window
         var library = StandInBox.IsChecked == true ? _ws?.Library : null;
         await Task.Run(() =>
         {
-            const int batch = 150;
+            const int batch = 200;
             for (var i = 0; i < items.Count && run == _readinessRun; i += batch)
             {
-                var results = items.Skip(i).Take(batch).Select(item =>
+                var results = items.GetRange(i, Math.Min(batch, items.Count - i)).AsParallel().AsOrdered().Select(item =>
                 {
                     try
                     {
@@ -312,7 +327,13 @@ public partial class MainWindow : Window
                     }
                     catch { return (item, 0, item.Roster.Entries.Count, false, 0); }
                 }).ToList();
-                Dispatcher.Invoke(() => { foreach (var (item, r, t, tr, s) in results) item.SetReadiness(r, t, tr, s); });
+                var show = i / batch % 5 == 4;
+                Dispatcher.Invoke(() =>
+                {
+                    foreach (var (item, r, t, tr, s) in results) item.SetReadiness(r, t, tr, s);
+                    // The races that can run appear while the rest is still being checked.
+                    if (show && run == _readinessRun && ReadyOnlyBox.IsChecked == true) _view?.Refresh();
+                });
             }
         });
         if (run != _readinessRun) return;
@@ -323,15 +344,18 @@ public partial class MainWindow : Window
         UpdateCount();
     }
 
+    private static string? DefaultWeather(IReadOnlyList<string> list) => list.Contains("3_clear") ? "3_clear" : list.FirstOrDefault();
+
     private void FillWeather()
     {
         if (_ws == null) return;
         var dir = Path.Combine(_ws.ContentFolder, "weather");
         var list = Directory.Exists(dir) ? Directory.GetDirectories(dir).Select(Path.GetFileName).Cast<string>().Order().ToList() : new List<string>();
         if (list.Count == 0) list.Add("3_clear");
+        var picked = WeatherBox.SelectedItem as string; // kept when the folder is opened again
         _updatingUi = true;
         WeatherBox.ItemsSource = list;
-        WeatherBox.SelectedItem = list.Contains("3_clear") ? "3_clear" : list[0];
+        WeatherBox.SelectedItem = picked != null && list.Contains(picked) ? picked : DefaultWeather(list);
         _updatingUi = false;
     }
 
@@ -354,10 +378,8 @@ public partial class MainWindow : Window
         SafetyCarBox.Content = new TextBlock { Text = $"Add a Safety Car ({_apps.SafetyCarModel}) at the back of the grid" };
         SafetyCarBox.ToolTip = "Optional. The Historic Roster in-game app keeps the Safety Car in its pit box and sends it out\n" +
                                "when a car is stopped on the track; it leads the field for two laps once the track is clear.";
-        var canSafety = _apps.SafetyCarInstalled && _apps.Csp;
-        SafetyCarBox.IsEnabled = canSafety;
-        if (!canSafety) SafetyCarBox.IsChecked = false;
-        SafetyCarBox.Visibility = Visibility.Visible;
+        // (The tick stays when it can't be used now: it's your choice for when it can.)
+        SafetyCarBox.IsEnabled = _apps.SafetyCarInstalled && _apps.Csp;
 
         var notes = new List<string>();
         if (!_apps.Csp) notes.Add("Custom Shaders Patch isn't installed: no Safety Car or grid layout.");
@@ -412,7 +434,12 @@ public partial class MainWindow : Window
         if (SeriesBox.SelectedIndex > 0) Chip((string)SeriesBox.SelectedItem, () => SeriesBox.SelectedIndex = 0);
         if (YearBox.SelectedIndex > 0) Chip((string)YearBox.SelectedItem, () => YearBox.SelectedIndex = 0);
         if (_aiYearFrom != null || _aiYearTo != null)
-            Chip($"AI years {_aiYearFrom?.ToString() ?? "…"}–{_aiYearTo?.ToString() ?? "…"}", () => AiSearchClear_Click(this, new RoutedEventArgs()));
+            Chip($"AI years {_aiYearFrom?.ToString() ?? "…"}–{_aiYearTo?.ToString() ?? "…"}", () =>
+            {
+                ClearAiSearch();
+                _view?.Refresh();
+                UpdateCount();
+            });
         if (ReadyOnlyBox.IsChecked == true) Chip("Only races I can run", () => ReadyOnlyBox.IsChecked = false);
         if (SearchBox.Text.Trim().Length > 0) Chip($"“{SearchBox.Text.Trim()}”", () => SearchBox.Clear());
     }
@@ -423,8 +450,13 @@ public partial class MainWindow : Window
     {
         if (RaceList.SelectedItem is not RaceItem item) return;
         _settings.LastRaceId = item.Roster.Id;
-        ShowRace(item);
+        // Moving through the list with the keys: the race you stop at is opened, not every one passed.
+        _openRace.Stop();
+        if (new[] { Key.Up, Key.Down, Key.PageUp, Key.PageDown }.Any(Keyboard.IsKeyDown)) _openRace.Start();
+        else ShowRace(item);
     }
+
+    private readonly System.Windows.Threading.DispatcherTimer _openRace = new() { Interval = TimeSpan.FromMilliseconds(150) };
 
     /// <summary>Enter on a race in the list opens its setup and puts the cursor in the laps box, ready to edit.</summary>
     private void RaceList_KeyDown(object sender, KeyEventArgs e)
@@ -436,9 +468,20 @@ public partial class MainWindow : Window
         e.Handled = true;
     }
 
+    /// <summary>The installed content the race shown was matched with.</summary>
+    private ContentLibrary? _lib;
+
+    /// <summary>Shows the open race again after cars, tracks or liveries were added or removed.</summary>
+    private async Task ShowRaceAgainAsync()
+    {
+        if (_ws is { } ws) await Task.Run(() => ws.Library); // read in the background: it takes a while with many cars
+        if (_current != null) ShowRace(_current);
+    }
+
     private void ShowRace(RaceItem item)
     {
         if (_ws == null || _resolver == null) return;
+        _openRace.Stop();
         // The same race again (a car picked, a livery made, content added): what you set for it stays.
         var same = _current != null && _current.Roster.Id == item.Roster.Id;
         _current = item;
@@ -450,7 +493,8 @@ public partial class MainWindow : Window
         _content = _resolver.Resolve(item.Roster, _catalog);
         var c = _content;
         var r = item.Roster;
-        var lib = StandInBox.IsChecked == true ? _ws.Library : null;
+        _lib = _ws.Library;
+        var lib = StandInBox.IsChecked == true ? _lib : null;
         item.SetReadiness(c.Cars.Count(x => x.Installed), c.Cars.Count, c.Track?.Installed == true,
             lib == null ? 0 : c.Cars.Count(x => !x.Installed && StandInPicker.CanStandIn(r, x.Entry, lib)));
         ResetTrackButton.Visibility = r.Track != null && TrackChoices.Has(_ws, r.Track) ? Visibility.Visible : Visibility.Collapsed;
@@ -504,35 +548,46 @@ public partial class MainWindow : Window
 
         BuildSetup();
         // Asking again would also undo a time or weather changed by hand.
-        if (!same || (_cond == null && RealCondBox.IsChecked == true)) _ = LoadConditionsAsync(item);
+        if (!same || (_condFor != r.Id && RealCondBox.IsChecked == true)) _ = LoadConditionsAsync(item);
     }
 
     // ================================================================== real conditions
 
+    private CancellationTokenSource? _condCts;
+
     private async Task LoadConditionsAsync(RaceItem item)
     {
+        _condCts?.Cancel(); // (one still being looked up)
+        _condCts = null;
         _cond = null;
         _condWeather = null;
+        _condFor = null;
         if (RealCondBox.IsChecked != true) { _condLoading = false; CondText.Text = ""; ApplySettings(); return; }
         _condLoading = true;
         CondText.Text = "Looking up the real race-day start time and weather ...";
         Conditions? c;
-        var lib = _ws?.Library;
-        try { c = await RealConditions.GetAsync(item.Roster, default, RealRaceTime.Position(item.Roster, _content?.Track, lib)); }
-        catch (Exception ex) { c = null; Log("Real conditions: " + ex.Message); }
+        using var cts = _condCts = new CancellationTokenSource(TimeSpan.FromSeconds(25)); // the race can't be started until it's done
+        try { c = await RealConditions.GetAsync(item.Roster, cts.Token, RealRaceTime.Position(item.Roster, _content?.Track, _lib)); }
+        catch (Exception ex)
+        {
+            c = null;
+            if (_condCts == cts) Log("Real conditions: " + (ex is OperationCanceledException ? "the weather service didn't answer in time" : ex.Message));
+        }
         // Another race was opened meanwhile, or this one again (which asked for itself).
-        if (_current != item || RealCondBox.IsChecked != true) return;
+        if (_condCts != cts) return;
+        _condCts = null;
         _condLoading = false;
+        _condFor = item.Roster.Id;
         if (c == null)
         {
             // No weather record: still the real start time when the roster has the event's usual one.
+            // (And never the weather of the race open before.)
             var usual = RealRaceTime.UsualStart(item.Roster);
-            if (usual != null)
-            {
-                _updatingUi = true;
-                TimeSlider.Value = Math.Round(usual.Value.TotalHours * 4) / 4;
-                _updatingUi = false;
-            }
+            _updatingUi = true;
+            TimeSlider.Value = usual != null ? Math.Round(usual.Value.TotalHours * 4) / 4 : 14;
+            TempSlider.Value = 22;
+            WeatherBox.SelectedItem = DefaultWeather((WeatherBox.ItemsSource as IEnumerable<string>)?.ToList() ?? new List<string>());
+            _updatingUi = false;
             CondText.Text = "COULDN'T GET THE REAL RACE-DAY WEATHER (needs the internet, races from 1940 on): check the time and weather above." +
                             (usual != null ? $" Start set to the event's usual {usual:hh\\:mm} local." : "");
             CondText.Foreground = Ui.Bad;
@@ -697,7 +752,6 @@ public partial class MainWindow : Window
                 Slot = s,
                 Setup = _setup,
                 Position = s.IsSafetyCar ? "SC" : s.GridPosition.ToString(),
-                Thumbnail = Ui.CarPreview(_ws.ContentFolder, s.Car.Model, s.Car.Skin, 184),
                 IsPlayer = s.IsPlayer,
             }));
             rows.AddRange(_setup.LeftOut.Select(car => new GridRow
@@ -706,7 +760,6 @@ public partial class MainWindow : Window
                 RealClassPosition = ClassPos(car),
                 Car = car,
                 Position = "-",
-                Thumbnail = car.Installed ? Ui.CarPreview(_ws.ContentFolder, car.Model, car.Skin, 184) : null,
             }));
         }
         else
@@ -717,12 +770,12 @@ public partial class MainWindow : Window
                 RealClassPosition = ClassPos(car),
                 Car = car,
                 Position = car.Entry.GridPosition?.ToString() ?? "-",
-                Thumbnail = car.Installed ? Ui.CarPreview(_ws.ContentFolder, car.Model, car.Skin, 184) : null,
             }));
         }
         GridList.ItemsSource = rows;
+        _ = LoadThumbnailsAsync(rows, _ws.ContentFolder);
         ClassColumn.Width = multiClass ? 64 : 0;
-        RealResultColumn.Width = multiClass ? 118 : 84;
+        RealResultColumn.Width = multiClass ? 122 : 100;
         var real = _setup?.Grid.Count(s => !s.IsSafetyCar && !s.IsStandIn) ?? 0;
         var stand = _setup?.Grid.Count(s => s.IsStandIn) ?? 0;
         GridTitle.Text = _setup == null
@@ -733,6 +786,17 @@ public partial class MainWindow : Window
         UpdateLiveryBar();
     }
 
+    /// <summary>The rows' livery pictures, read in the background and shown as they come.</summary>
+    private async Task LoadThumbnailsAsync(List<GridRow> rows, string content)
+    {
+        foreach (var part in rows.Where(r => r.OnGrid || r.Car.Installed).Chunk(8))
+        {
+            var images = await Task.Run(() => part.AsParallel().AsOrdered().Select(r => Ui.CarPreview(content, r.Car.Model, r.Car.Skin, 184)).ToList());
+            if (!ReferenceEquals(GridList.ItemsSource, rows)) return; // another race is shown
+            for (var i = 0; i < part.Length; i++) part[i].Thumbnail = images[i];
+        }
+    }
+
     // ================================================================== liveries
 
     /// <summary>Cars on the grid whose drivers have no livery of their own (they'd all show the same one).</summary>
@@ -741,7 +805,7 @@ public partial class MainWindow : Window
         if (_setup == null || _ws == null || _current == null) return new();
         // Real cars only: a stand-in isn't the driver's car, so it doesn't get a livery made for them.
         var cars = _setup.Grid.Where(s => !s.IsSafetyCar && !s.IsStandIn && s.Car.Model != null).Select(s => (s.Car, s.Car.Model!));
-        return Liveries.Needs(cars, _ws.Library, _current.Roster.Year);
+        return Liveries.Needs(cars, _lib ?? _ws.Library, _current.Roster.Year);
     }
 
     private void UpdateLiveryBar()
@@ -771,9 +835,8 @@ public partial class MainWindow : Window
             ContentLibrary.Invalidate();
             return needs.Sum(n => n.Without.Count(d => ws.Library.OwnSkin(n.Model, d) == null));
         }
-        await RunAsync("Finding liveries", (log, ct) => Liveries.FindAsync(needs, roster, resolver, ws.ContentFolder, downloads, 30, log, ct, StillWithout));
-        ContentLibrary.Invalidate();
-        if (_current != null) ShowRace(_current);
+        await RunAsync("Finding liveries", (log, ct) => Liveries.FindAsync(needs, roster, resolver, ws.ContentFolder, downloads, 30, log, ct, StillWithout), installs: true);
+        if (!await RescanIfChangedAsync()) await ShowRaceAgainAsync();
     }
 
     /// <summary>The livery new ones of a car start from: a real (not generated) one, the one shown on the grid now if possible.</summary>
@@ -786,7 +849,7 @@ public partial class MainWindow : Window
     }
 
     /// <summary>"Paint with Gemini": the drivers without a livery, and those with a generated one, painted one by one.</summary>
-    private void PaintLiveries_Click(object sender, RoutedEventArgs e)
+    private async void PaintLiveries_Click(object sender, RoutedEventArgs e)
     {
         if (_ws == null || _current == null || _setup == null || _cts != null) return;
         var without = LiveryNeeds().SelectMany(n => n.Without).ToHashSet();
@@ -799,9 +862,7 @@ public partial class MainWindow : Window
         if (jobs.Count == 0) return;
         var w = new GeminiLiveryWindow(_ws.ContentFolder, _current.Roster, jobs, _settings.Ai, Log) { Owner = this };
         w.ShowDialog();
-        if (w.Made == 0) return;
-        ContentLibrary.Invalidate();
-        if (_current != null) ShowRace(_current);
+        if (w.Made > 0) await ShowRaceAgainAsync();
     }
 
     private async void GenerateLiveries_Click(object sender, RoutedEventArgs e)
@@ -817,7 +878,7 @@ public partial class MainWindow : Window
 
         var count = jobs.Sum(j => j.Need.Without.Count);
         if (MessageBox.Show(
-                $"Generate {count} liveries?\n\n" + string.Join("\n", jobs.Select(j => $"• {j.Need.CarName}: {j.Need.Without.Count} driver(s), starting from \"{j.BaseSkin}\"")) +
+                $"Generate {(count == 1 ? "1 livery" : $"{count} liveries")}?\n\n" + string.Join("\n", jobs.Select(j => $"• {j.Need.CarName}: {j.Need.Without.Count} driver{(j.Need.Without.Count == 1 ? "" : "s")}, starting from \"{j.BaseSkin}\"")) +
                 "\n\nEach driver gets a copy of that livery recoloured in a colour of their own, with their name, number and team. " +
                 "The race number from the race information is painted on the car's race-number textures (where the car has them). New folders starting with \"hr_\" are added; your existing liveries are not changed.",
                 "Generate liveries", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
@@ -844,14 +905,13 @@ public partial class MainWindow : Window
             {
                 var r = LiveryGenerator.Generate(ws.ContentFolder, need.Model, baseSkin!, need.Without, log, ct, hues);
                 foreach (var n in r.Notes) log.Report(n);
-                log.Report($"{need.CarName}: {r.Created.Count} liveries made ({string.Join(", ", r.Created)}).");
+                log.Report($"{need.CarName}: {(r.Created.Count == 1 ? "1 livery" : $"{r.Created.Count} liveries")} made ({string.Join(", ", r.Created)}).");
             }
         });
-        ContentLibrary.Invalidate();
-        if (_current != null) ShowRace(_current);
+        await ShowRaceAgainAsync();
     }
 
-    private void RemoveGenerated_Click(object sender, RoutedEventArgs e)
+    private async void RemoveGenerated_Click(object sender, RoutedEventArgs e)
     {
         if (_ws == null || _setup == null) return;
         var models = _setup.Grid.Where(s => s.Car.Model != null).Select(s => s.Car.Model!).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
@@ -859,11 +919,12 @@ public partial class MainWindow : Window
                 "Remove generated liveries", MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK) return;
         try
         {
-            var n = models.Sum(m => Liveries.RemoveGenerated(_ws.ContentFolder, m));
-            Log($"Removed {n} generated liveries.");
+            var content = _ws.ContentFolder;
+            var n = await Task.Run(() => models.Sum(m => Liveries.RemoveGenerated(content, m)));
+            Log($"Removed {n} generated {(n == 1 ? "livery" : "liveries")}.");
         }
         catch (Exception ex) { Log($"Error: couldn't remove every generated livery (is Assetto Corsa running?): {ex.Message}"); }
-        if (_current != null) ShowRace(_current);
+        await ShowRaceAgainAsync();
     }
 
     private string Summary()
@@ -883,7 +944,8 @@ public partial class MainWindow : Window
         var sc = s.Grid.Any(x => x.IsSafetyCar) ? " + Safety Car" : "";
         return (_safetyCarNote != null ? _safetyCarNote + "  " : "") +
                $"{you}, {car} ({p.Car.Skin ?? "default livery"})  ·  {sessions}  ·  {s.Laps} laps  ·  " +
-               $"{racers} cars{sc}  ·  {track}  ·  {s.Weather}";
+               $"{racers} cars{sc}  ·  {track}  ·  {s.Weather}" +
+               (s.NeedsCspForTime && _apps is { Csp: false } ? "  ·  WARNING: this start time needs Custom Shaders Patch (plain AC only shows 08:00-18:00)" : "");
     }
 
     private void ApplySettings()
@@ -901,9 +963,12 @@ public partial class MainWindow : Window
         if (GridList.ItemsSource is IEnumerable<GridRow> rows) foreach (var row in rows) row.RefreshAi();
         // Real day, place and conditions first; then what's set above (the real values unless changed by hand).
         if (_cond != null && RealCondBox.IsChecked == true && _ws != null)
-            RealRaceTime.Apply(_setup, _cond, _ws.Library, _ws.AcRoot, _ws.RaceIniPath);
+            RealRaceTime.Apply(_setup, _cond, _lib, _ws.AcRoot, _ws.RaceIniPath);
         else
-            RealRaceTime.ApplyPlace(_setup, _ws?.Library);
+        {
+            RealRaceTime.ApplyPlace(_setup, _lib);
+            _setup.WeatherController = null;
+        }
         var road = _setup.RoadTemperature - _setup.AmbientTemperature;
         _setup.TimeOfDay = TimeSpan.FromHours(TimeSlider.Value);
         _setup.Weather = WeatherBox.SelectedItem as string ?? "3_clear";
@@ -912,8 +977,7 @@ public partial class MainWindow : Window
         _setup.AmbientTemperature = (int)TempSlider.Value;
         _setup.RoadTemperature = (int)TempSlider.Value + (_cond != null ? road : 8);
         TimeText.Text = TimeSpan.FromHours(TimeSlider.Value).ToString(@"hh\:mm") + (_setup.TimeOfDay.TotalHours is < 6.5 or >= 19.5 ? " night" : "");
-        ActionText.Text = Summary() + (_setup.NeedsCspForTime && _apps is { Csp: false }
-            ? "  ·  WARNING: this start time needs Custom Shaders Patch (plain AC only shows 08:00-18:00)" : "");
+        ActionText.Text = Summary();
     }
 
     private void Setting_Changed(object sender, RoutedEventArgs e)
@@ -1005,15 +1069,18 @@ public partial class MainWindow : Window
 
     // ================================================================== write / start
 
+    private bool StillLookingUp()
+    {
+        if (!_condLoading) return false;
+        MessageBox.Show("Still looking up the real race-day start time and weather. Try again in a moment.", "Historic Roster",
+            MessageBoxButton.OK, MessageBoxImage.Information);
+        return true;
+    }
+
     private bool WriteRace()
     {
-        if (_setup == null || _ws == null) return false;
-        if (_condLoading)
-        {
-            MessageBox.Show("Still looking up the real race-day start time and weather. Try again in a moment.", "Historic Roster",
-                MessageBoxButton.OK, MessageBoxImage.Information);
-            return false;
-        }
+        if (_setup == null || _ws == null || StillLookingUp()) return false;
+        _setup.WeatherController = null; // Content Manager can have set another meanwhile
         ApplySettings();
         if (_setup.Laps > 120 &&
             MessageBox.Show($"The real race distance is {_setup.Laps} laps. Write it like that?", "Historic Roster",
@@ -1071,7 +1138,7 @@ public partial class MainWindow : Window
 
     private void Cm_Click(object sender, RoutedEventArgs e)
     {
-        if (_setup == null) return;
+        if (_setup == null || StillLookingUp()) return;
         var presets = CmPresetWriter.PresetsFolder();
         if (presets == null)
         {
@@ -1151,25 +1218,27 @@ public partial class MainWindow : Window
     private bool _checkingResult;
 
     /// <summary>Shows a new race result (once), and adds it to the season when the race was a season round.</summary>
-    private void CheckForResult()
+    /// <returns>True when there was one.</returns>
+    private bool CheckForResult()
     {
-        if (_checkingResult || _races.Count == 0) return;
+        if (_checkingResult || _races.Count == 0) return false;
         _checkingResult = true;
         try
         {
-            if (AcLauncher.AcRunning) return;
+            if (AcLauncher.AcRunning) return false;
             var last = LastRace.Load();
-            if (last == null || _races.FirstOrDefault(r => r.Roster.Id == last.RosterId) is not { } race) return;
+            if (last == null || _races.FirstOrDefault(r => r.Roster.Id == last.RosterId) is not { } race) return false;
             var cmp = RaceOutReader.Compare(last, race.Roster);
-            if (cmp == null) return;
+            if (cmp == null) return false;
             last.HandledResultUtc = cmp.ResultUtc;
             last.Save();
             Log($"Race result: {cmp.Headline}");
             var seasonNote = RecordSeasonResult(cmp);
             new ResultWindow(cmp, seasonNote, AiReportAction(cmp, race.Roster)) { Owner = this }.ShowDialog();
+            return true;
         }
         // A message box here would come back each time the window is activated.
-        catch (Exception ex) { App.LogError("Race result", ex); Log("Couldn't read the race result: " + ex.Message); }
+        catch (Exception ex) { App.LogError("Race result", ex); Log("Couldn't read the race result: " + ex.Message); return false; }
         finally { _checkingResult = false; }
     }
 
@@ -1185,6 +1254,8 @@ public partial class MainWindow : Window
 
     private void LastResult_Click(object sender, RoutedEventArgs e)
     {
+        // A result not shown yet is also added to the season.
+        if (CheckForResult()) return;
         var last = LastRace.Load();
         var race = last == null ? null : _races.FirstOrDefault(r => r.Roster.Id == last.RosterId);
         var cmp = last != null && race != null ? RaceOutReader.Compare(last, race.Roster, includeHandled: true) : null;
@@ -1206,12 +1277,17 @@ public partial class MainWindow : Window
         if (w.ShowDialog() == true && w.RaceToSetUp is { } id) SelectRace(id, w.DriverToSetUp);
     }
 
+    /// <summary>Scrolls the race list once it has laid out its new contents: straight after a refresh it doesn't scroll.</summary>
+    private void ScrollToRace(RaceItem item)
+        => Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, () => RaceList.ScrollIntoView(item));
+
     /// <summary>Opens a race in a given seat (from the season window).</summary>
     private void SelectRace(string rosterId, string? driver)
     {
         if (_races.FirstOrDefault(r => r.Roster.Id == rosterId) is not { } item) return;
         if (_view != null && !_view.Cast<RaceItem>().Contains(item))
         {
+            ClearAiSearch();
             _updatingUi = true;
             SearchBox.Text = "";
             SeriesBox.SelectedIndex = 0;
@@ -1222,7 +1298,7 @@ public partial class MainWindow : Window
             UpdateCount();
         }
         RaceList.SelectedItem = item;
-        RaceList.ScrollIntoView(item);
+        ScrollToRace(item);
         if (driver != null && _current == item)
         {
             _preferredDriver = driver;
@@ -1240,7 +1316,7 @@ public partial class MainWindow : Window
         var w = new TrackPickerWindow(_ws.Library, track.Name, track.Locality,
             ai == null ? null : (candidates, ct) => ai.PickTrackAsync(track, roster, candidates, ct)) { Owner = this };
         if (w.ShowDialog() != true || w.Chosen is not { } t) return;
-        TrackChoices.Set(_ws, track, t.Folder, t.Layout);
+        if (!ChangeChoice(() => TrackChoices.Set(_ws, track, t.Folder, t.Layout))) return;
         Log($"{track.Name}: using {t.Folder}{(t.Layout != null ? "/" + t.Layout : "")} for every race at this circuit.");
         _ = ReloadCatalogAsync();
     }
@@ -1248,8 +1324,20 @@ public partial class MainWindow : Window
     private void ResetTrack_Click(object sender, RoutedEventArgs e)
     {
         if (_ws == null || _current?.Roster.Track is not { } track) return;
-        if (TrackChoices.Clear(_ws, track)) Log($"{track.Name}: back to the automatic track match.");
+        if (ChangeChoice(() => TrackChoices.Clear(_ws, track))) Log($"{track.Name}: back to the automatic track match.");
         _ = ReloadCatalogAsync();
+    }
+
+    /// <summary>Saves or removes a car or track you picked. False, with a message, when that failed.</summary>
+    private bool ChangeChoice(Action change)
+    {
+        try { change(); return true; }
+        catch (Exception ex)
+        {
+            Log("Error: " + ex.Message);
+            MessageBox.Show(this, ex.Message, "Historic Roster", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return false;
+        }
     }
 
     private async Task ReloadCatalogAsync()
@@ -1303,7 +1391,8 @@ public partial class MainWindow : Window
         var ws = _ws;
         if (w.ClearChoice)
         {
-            if (CarChoices.Clear(ws, roster, entry))
+            var cleared = false;
+            if (ChangeChoice(() => cleared = CarChoices.Clear(ws, roster, entry)) && cleared)
             {
                 Log($"{realCar}: back to the automatic match.");
                 SetUndo($"{realCar} car", () => RevertCarChoice(ws, roster, entry, current, realCar));
@@ -1311,7 +1400,7 @@ public partial class MainWindow : Window
         }
         else if (w.Chosen is { } chosen)
         {
-            CarChoices.Set(ws, roster, entry, chosen.Folder);
+            if (!ChangeChoice(() => CarChoices.Set(ws, roster, entry, chosen.Folder))) return;
             Log($"{realCar}: using your installed {chosen.Folder} {scope}.");
             SetUndo($"{realCar} car", () => RevertCarChoice(ws, roster, entry, current, realCar));
         }
@@ -1321,8 +1410,7 @@ public partial class MainWindow : Window
     /// <summary>Put a car choice back the way it was before the last pick (null = the automatic match).</summary>
     private async Task RevertCarChoice(Workspace ws, Roster roster, RosterEntry entry, string? before, string realCar)
     {
-        if (before == null) CarChoices.Clear(ws, roster, entry);
-        else CarChoices.Set(ws, roster, entry, before);
+        if (!ChangeChoice(() => { if (before == null) CarChoices.Clear(ws, roster, entry); else CarChoices.Set(ws, roster, entry, before); })) return;
         Log($"{realCar}: undone, {(before == null ? "back to the automatic match" : $"using {before}")}.");
         await ReloadCatalogAsync();
     }
@@ -1346,9 +1434,8 @@ public partial class MainWindow : Window
         if (_content == null || _ws == null) return;
         var items = Workspace.MissingItems(_content);
         var ws = _ws;
-        await RunAsync("Getting missing content", (log, ct) => ContentGetter.GetAsync(items, ws.ContentFolder, new GetOptions(), log, ct));
-        await RescanIfChangedAsync();
-        if (_current != null) ShowRace(_current);
+        await RunAsync("Getting missing content", (log, ct) => ContentGetter.GetAsync(items, ws.ContentFolder, new GetOptions(), log, ct), installs: true);
+        if (!await RescanIfChangedAsync()) await ShowRaceAgainAsync();
     }
 
     // ================================================================== toolbar jobs
@@ -1360,7 +1447,8 @@ public partial class MainWindow : Window
         var ai = _settings.Ai.Configured ? _settings.Ai : null;
         await RunAsync("Updating the race database", (log, ct) =>
             DatabaseBuilder.BuildAsync(ws.DatabasePath, new DbBuildOptions { NascarSeries = new[] { 1, 2, 3 }, Ai = ai }, log, ct));
-        await LoadRacesAsync();
+        // New races can be at circuits none was at before: your tracks are matched to those too.
+        if (!await RescanIfChangedAsync()) await LoadRacesAsync();
     }
 
     private async void Scan_Click(object sender, RoutedEventArgs e)
@@ -1432,10 +1520,12 @@ public partial class MainWindow : Window
     }
 
     /// <summary>Runs a job in the background, with its messages in the Activity log. False when it failed or was stopped.</summary>
-    private async Task<bool> RunAsync(string title, Func<IProgress<string>, CancellationToken, Task> work)
+    /// <param name="installs">The job installs cars and tracks: they're matched when you come back to the window, before it ends.</param>
+    private async Task<bool> RunAsync(string title, Func<IProgress<string>, CancellationToken, Task> work, bool installs = false)
     {
         if (_cts != null) { SayBusy(); return false; }
         var cts = _cts = new CancellationTokenSource();
+        _installing = installs;
         EnableJobs(false);
         Busy.Visibility = Visibility.Visible;
         CancelButton.Visibility = Visibility.Visible;
@@ -1467,6 +1557,7 @@ public partial class MainWindow : Window
             Busy.Visibility = Visibility.Hidden;
             CancelButton.Visibility = Visibility.Collapsed;
             _cts = null;
+            _installing = false;
             cts.Dispose();
             EnableJobs(true);
         }
@@ -1484,7 +1575,9 @@ public partial class MainWindow : Window
     private void Log(string message)
     {
         var problem = message.StartsWith("Error", StringComparison.OrdinalIgnoreCase)
-                      || message.StartsWith("Warning", StringComparison.OrdinalIgnoreCase);
+                      || message.StartsWith("Warning", StringComparison.OrdinalIgnoreCase)
+                      || message.Contains("couldn't", StringComparison.OrdinalIgnoreCase)
+                      || message.Contains("failed", StringComparison.OrdinalIgnoreCase);
         var line = $"{DateTime.Now:HH:mm:ss}  {message}";
         _log.Add((problem, line));
         if (_problemsOnly && !problem) return;

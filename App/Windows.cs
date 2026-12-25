@@ -10,6 +10,13 @@ namespace HistoricRosterApp;
 /// <summary>Small dialogs built in code: shared helpers.</summary>
 internal static class Dlg
 {
+    /// <summary>A double-click on an item of the list (not on its scroll bar or the empty space under the items).</summary>
+    public static void OnItemDoubleClick(ListBox list, Action act)
+        => list.MouseDoubleClick += (_, e) =>
+        {
+            if (e.OriginalSource is DependencyObject d && ItemsControl.ContainerFromElement(list, d) != null) act();
+        };
+
     public static TextBlock Text(string text, double size = 13, bool bold = false, Brush? color = null) => new()
     {
         Text = text, FontSize = size, FontWeight = bold ? FontWeights.SemiBold : FontWeights.Normal,
@@ -22,6 +29,14 @@ internal static class Dlg
         if (primary) b.SetResourceReference(FrameworkElement.StyleProperty, "PrimaryButton");
         if (click != null) b.Click += click;
         return b;
+    }
+
+    /// <summary>An AI's answer without Markdown's signs (**bold**, # headings), which these windows would show as they are.</summary>
+    public static string PlainText(string s)
+    {
+        s = s.Replace("**", "");
+        s = System.Text.RegularExpressions.Regex.Replace(s, @"^#{1,6}[ \t]+", "", System.Text.RegularExpressions.RegexOptions.Multiline);
+        return System.Text.RegularExpressions.Regex.Replace(s, @"^([ \t]*)\*[ \t]+", "$1• ", System.Text.RegularExpressions.RegexOptions.Multiline).Trim();
     }
 
     /// <summary>Opens a web page, or says why it couldn't.</summary>
@@ -124,7 +139,7 @@ public class TrackPickerWindow : Window
             Chosen = c;
             DialogResult = true;
         }
-        list.MouseDoubleClick += (_, _) => Ok();
+        Dlg.OnItemDoubleClick(list, Ok);
 
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 10, 0, 0) };
         buttons.Children.Add(Dlg.Button("Cancel", (_, _) => DialogResult = false, isCancel: true));
@@ -206,7 +221,7 @@ public class CarPickerWindow : Window
             Chosen = c;
             DialogResult = true;
         }
-        list.MouseDoubleClick += (_, _) => Ok();
+        Dlg.OnItemDoubleClick(list, Ok);
 
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 10, 0, 0) };
         if (current != null)
@@ -262,7 +277,7 @@ public class ResultWindow : Window
             r.RealClassPosition is { } rcp ? $"P{rcp}" : r.Class != null ? "DNF" : "")).ToList();
 
         var view = new GridView();
-        view.Columns.Add(Dlg.Col("Your race", nameof(Row.Pos), 70));
+        view.Columns.Add(Dlg.Col("Your race", nameof(Row.Pos), 82));
         if (cmp.IsMultiClass)
         {
             // Multi-class race: class positions, and +/- counts within the class.
@@ -272,9 +287,9 @@ public class ResultWindow : Window
         }
         view.Columns.Add(Dlg.Col("Driver", nameof(Row.Driver), 200));
         view.Columns.Add(Dlg.Col("Team", nameof(Row.Team), 170));
-        view.Columns.Add(Dlg.Col("Real result", nameof(Row.Real), 80));
-        if (cmp.IsMultiClass) view.Columns.Add(Dlg.Col("Real in class", nameof(Row.RealClass), 84));
-        view.Columns.Add(Dlg.Col("Real grid", nameof(Row.Grid), 70));
+        view.Columns.Add(Dlg.Col("Real result", nameof(Row.Real), 90));
+        if (cmp.IsMultiClass) view.Columns.Add(Dlg.Col("Real in class", nameof(Row.RealClass), 100));
+        view.Columns.Add(Dlg.Col("Real grid", nameof(Row.Grid), 80));
         view.Columns.Add(Dlg.Col("+/-", nameof(Row.Delta), 50));
         var list = new ListView { View = view, ItemsSource = rows };
         var style = new Style(typeof(ListViewItem));
@@ -412,8 +427,8 @@ public class SeasonWindow : Window
         root.Children.Add(body);
         Content = root;
 
-        _driverBox.SelectionChanged += (_, _) => { if (_state == null && !_loading) Preview(); };
-        _joinBox.SelectionChanged += (_, _) => { if (_state == null && !_loading) Preview(); };
+        _driverBox.SelectionChanged += (_, _) => { if (_state == null && !_loading) Refresh(); };
+        _joinBox.SelectionChanged += (_, _) => { if (_state == null && !_loading) Refresh(); };
         LoadSeason(currentDriver, current?.Id);
     }
 
@@ -454,9 +469,7 @@ public class SeasonWindow : Window
     private string? SelectedDriver => (_driverBox.Tag as List<string>) is { } d && _driverBox.SelectedIndex >= 0 && _driverBox.SelectedIndex < d.Count
         ? d[_driverBox.SelectedIndex] : null;
 
-    /// <summary>Standings for the season as it would start with the chosen seat and round (not saved).</summary>
-    private void Preview() => Refresh();
-
+    /// <summary>The season's rounds and standings; before it starts, as it would with the chosen seat and round (not saved).</summary>
     private void Refresh()
     {
         var s = _state ?? (SelectedDriver is { } d && _joinBox.SelectedIndex >= 0 && _joinBox.SelectedIndex < _seasonRounds.Count

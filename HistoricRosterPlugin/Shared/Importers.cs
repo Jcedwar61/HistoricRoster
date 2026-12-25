@@ -3,6 +3,9 @@ using System.Text.Json;
 
 namespace HistoricRosterPlugin;
 
+/// <summary>The feed lists this race, but has no results for it.</summary>
+public class NoResultsException() : InvalidOperationException("skipped, no results (cancelled or not run yet)");
+
 public record EventSummary(string Key, string Name, string Date, string Track);
 
 /// <summary>Shared HTTP client for the importers.</summary>
@@ -23,15 +26,32 @@ internal static class ImportHttp
     /// </summary>
     private static async Task<HttpResponseMessage> GetAsync(string url, CancellationToken ct)
     {
+        var host = new Uri(url).Host;
+        // A site that can't be reached isn't tried again for every season and race of an update.
+        if (Unreachable.TryGetValue(host, out var down) && down.Times >= 3 && DateTime.UtcNow < down.Last.AddMinutes(1))
+            throw new HttpRequestException($"{host} can't be reached.");
         for (var attempt = 1; ; attempt++)
         {
-            try { return await Client.GetAsync(url, ct); }
+            try
+            {
+                var response = await Client.GetAsync(url, ct);
+                Unreachable.TryRemove(host, out _);
+                return response;
+            }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
-                if (attempt >= 2) throw new TimeoutException($"{new Uri(url).Host} didn't answer in time.");
+                if (attempt < 2) continue;
+                Failed(host);
+                throw new TimeoutException($"{host} didn't answer in time.");
             }
+            catch (HttpRequestException) { Failed(host); throw; }
         }
     }
+
+    /// <summary>Sites that couldn't be reached, how many times in a row and when last.</summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (int Times, DateTime Last)> Unreachable = new();
+
+    private static void Failed(string host) => Unreachable.AddOrUpdate(host, (1, DateTime.UtcNow), (_, d) => (d.Times + 1, DateTime.UtcNow));
 
     public static async Task<JsonDocument> GetJsonAsync(string url, CancellationToken ct)
     {
@@ -270,7 +290,7 @@ public class NascarImporter
         using var doc = await ImportHttp.GetJsonAsync($"{BaseUrl}/{year}/{series}/{raceId}/weekend-feed.json", ct);
         // Cancelled or not yet run races have null instead of a list here and in "results".
         if (!doc.RootElement.TryGetProperty("weekend_race", out var races) || races.ValueKind != JsonValueKind.Array || races.GetArrayLength() == 0)
-            throw new InvalidOperationException("skipped, no results (cancelled or not run yet)");
+            throw new NoResultsException();
 
         var race = races[0];
         var raceName = race.Str("race_name") ?? $"Race {raceId}";
@@ -311,7 +331,7 @@ public class NascarImporter
         }
 
         if (roster.Entries.Count == 0)
-            throw new InvalidOperationException("skipped, no results (cancelled or not run yet)");
+            throw new NoResultsException();
         return roster;
     }
 }

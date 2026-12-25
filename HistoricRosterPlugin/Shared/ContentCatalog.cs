@@ -97,6 +97,13 @@ public class CarRule
     /// </summary>
     public bool Matches(string? category, int? year, RosterEntry entry)
     {
+        HashSet<string>? words = null;
+        return Matches(category, year, entry, ref words);
+    }
+
+    /// <param name="words">The entry's words, made when a rule first needs them: pass the same variable for each rule.</param>
+    public bool Matches(string? category, int? year, RosterEntry entry, ref HashSet<string>? words)
+    {
         if (Category != null && !string.Equals(Category, category, StringComparison.OrdinalIgnoreCase)
             && !Contains(entry.Class, Category)) return false;
         if (!MatchesYear(year)) return false;
@@ -107,8 +114,9 @@ public class CarRule
         if (Exclude != null && Exclude.Any(x => TextFold.Contains(entry.Car, x))) return false;
         if (CarWords is { Count: > 0 })
         {
-            var words = Words($"{entry.Car} {entry.Team}");
-            if (!CarWords.All(w => words.Contains(TextFold.Fold(w)))) return false;
+            words ??= Words($"{entry.Car} {entry.Team}");
+            foreach (var w in CarWords)
+                if (!words.Contains(TextFold.Fold(w))) return false;
         }
         return true;
     }

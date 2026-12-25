@@ -25,12 +25,15 @@ public class ContentLibrary
     public string ContentFolder { get; }
     public IReadOnlyList<CarInfo> Cars { get; }
     public IReadOnlyList<TrackInfo> Tracks { get; }
+    /// <summary>The racing categories with at least one installed car.</summary>
+    public IReadOnlySet<string> Categories { get; }
 
     private ContentLibrary(string contentFolder, IReadOnlyList<CarInfo> cars, IReadOnlyList<TrackInfo> tracks)
     {
         ContentFolder = contentFolder;
         Cars = cars;
         Tracks = tracks;
+        Categories = cars.Select(c => c.Category).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var car in cars) _carsByFolder.TryAdd(car.Folder, car);
     }
 
@@ -92,6 +95,7 @@ public class ContentLibrary
             {
                 foreach (var skinDir in Directory.EnumerateDirectories(skinsDir))
                 {
+                    if (skinDir.EndsWith(".hr-new", StringComparison.Ordinal) || skinDir.EndsWith(".hr-old", StringComparison.Ordinal)) continue; // half made or removed
                     var s = ReadUi(Path.Combine(skinDir, "ui_skin.json"));
                     skins.Add(new SkinInfo(Path.GetFileName(skinDir), Str(s, "drivername"), Str(s, "team"), Str(s, "number")));
                 }
@@ -164,7 +168,7 @@ public class ContentLibrary
         if (nums.Count == 0) return null;
         var value = Math.Abs(nums[0]) + (nums.Count > 1 ? nums[1] / 60 : 0) + (nums.Count > 2 ? nums[2] / 3600 : 0);
         var neg = nums[0] < 0 || text.TrimEnd().EndsWith(negative.ToString(), StringComparison.OrdinalIgnoreCase)
-                  || Regex.IsMatch(text, $@"\b{negative}\b", RegexOptions.IgnoreCase);
+                  || Regex.IsMatch(text, $@"\b{negative}\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         return neg ? -value : value;
     }
 

@@ -17,7 +17,7 @@ public class AiSettingsWindow : Window
 
     private readonly AiSettings _s;
     private readonly Dictionary<AiProvider, Fields> _fields = new();
-    private readonly ComboBox _use = new() { Width = 330 };
+    private readonly ComboBox _use = new() { Width = 380 };
     private readonly ComboBox _preferred = new() { Width = 120, ItemsSource = AiService.All.Where(s => !s.Free).Select(s => s.Name).ToList() };
     private readonly CheckBox _fallback = new() { Content = "If that one fails, use the other paid services" };
     private readonly CheckBox _colours = new() { Content = "Generated liveries use each team's real colour (asks the AI)" };
@@ -100,9 +100,9 @@ public class AiSettingsWindow : Window
     {
         var name = service.Name;
         var saved = _s.Endpoint(service.Provider);
-        var key = new PasswordBox { Padding = new Thickness(4, 3, 4, 3), Password = saved.ApiKey };
+        var key = new PasswordBox { Password = saved.ApiKey };
         var model = new ComboBox { IsEditable = true, ItemsSource = service.Models, Text = saved.Model };
-        var url = new TextBox { Padding = new Thickness(4, 3, 4, 3), Text = saved.BaseUrl ?? "" };
+        var url = new TextBox { Text = saved.BaseUrl ?? "" };
         _fields[service.Provider] = new Fields(key, model, url);
 
         var g = new Grid { Margin = new Thickness(0, 0, 0, 4) };
@@ -201,7 +201,7 @@ public class AiTextWindow : Window
         SetResourceReference(BackgroundProperty, "Bg");
 
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 10, 0, 0) };
-        buttons.Children.Add(Dlg.Button("Copy", (_, _) => { try { Clipboard.SetText(_text.Text); } catch { } }));
+        buttons.Children.Add(Dlg.Button("Copy", (_, _) => { Dlg.Copy(() => Clipboard.SetText(_text.Text)); }));
         buttons.Children.Add(Dlg.Button("Close", (_, _) => Close(), primary: true, isCancel: true));
 
         var root = new DockPanel { Margin = new Thickness(14) };
@@ -220,7 +220,8 @@ public class AiTextWindow : Window
         {
             try
             {
-                await foreach (var piece in write(_cts.Token)) { _text.AppendText(piece); _text.ScrollToEnd(); }
+                var sb = new StringBuilder();
+                await foreach (var piece in write(_cts.Token)) { _text.Text = Dlg.PlainText(sb.Append(piece).ToString()); _text.ScrollToEnd(); }
                 _status.Text = $"Written by {client.LastUsed}. AI can get facts wrong; check anything important.";
             }
             catch (OperationCanceledException) { }
@@ -330,7 +331,7 @@ public class AiChatWindow : Window
             await foreach (var piece in _ai.ChatAsync(_system, _history, _cts.Token))
             {
                 sb.Append(piece);
-                answer.Text = sb.ToString();
+                answer.Text = Dlg.PlainText(sb.ToString());
                 _scroll.ScrollToEnd();
             }
             _status.Text = $"Answered by {_ai.Client.LastUsed}.";

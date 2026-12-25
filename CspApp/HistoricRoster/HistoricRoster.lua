@@ -88,6 +88,7 @@ local colors = {
 local function addLog(line)
   for part in tostring(line):gmatch('[^\r\n]+') do
     table.insert(state.log, part)
+    state.logGrew = true
   end
   while #state.log > 200 do table.remove(state.log, 1) end
 end
@@ -117,10 +118,15 @@ local function getJson(path, callback)
   end)
 end
 
+-- Only the last search asked for counts: an older one can be answered later.
+local listRequest = 0
 local function refreshList()
+  listRequest = listRequest + 1
+  local request = listRequest
   state.loadingList = true
   local q = 'rosters?limit=100&q=' .. urlEncode(state.query) .. '&category=' .. urlEncode(settings.category)
   getJson(q, function(err, data)
+    if request ~= listRequest then return end
     state.loadingList = false
     state.listError = err
     if data then state.list = data end
@@ -133,6 +139,7 @@ local function loadRoster(id)
   state.loadingRoster = true
   state.roster = nil
   getJson('roster/' .. urlEncode(id), function(err, data)
+    if state.selectedId ~= id then return end -- another race was picked meanwhile
     state.loadingRoster = false
     state.rosterError = err
     state.roster = data
@@ -172,15 +179,37 @@ local function myName()
   return ac.getDriverName(0) or ''
 end
 
+-- Links come from whatever server you joined: only web pages are opened, never files or programs.
+local function openLink(url)
+  if type(url) == 'string' and url:lower():match('^https?://') then
+    try(os, 'openURL', url)
+  else
+    addLog('Not a web link, so not opened: ' .. tostring(url))
+  end
+end
+
+-- Asked for every car in every frame: remembered for a few seconds.
+local folders, foldersAt = {}, -1e9
+local function folderExists(dir)
+  local now = clock()
+  if now - foldersAt > 3 then folders, foldersAt = {}, now end
+  local there = folders[dir]
+  if there == nil then
+    there = io.dirExists(dir)
+    folders[dir] = there
+  end
+  return there
+end
+
 -- Is a needed real car/track installed on THIS PC?
 local function installedLocally(item)
   if not item.folder then return false end
   if item.kind == 'track' then
     local dir = tracksDir .. '/' .. item.folder
-    if item.layout then return io.dirExists(dir .. '/' .. item.layout) end
-    return io.dirExists(dir)
+    if item.layout then return folderExists(dir .. '/' .. item.layout) end
+    return folderExists(dir)
   end
-  return io.dirExists(carsDir .. '/' .. item.folder)
+  return folderExists(carsDir .. '/' .. item.folder)
 end
 
 local function missingLocally()
@@ -233,7 +262,13 @@ end
 
 -- Server messages (replies to /roster_ commands) are copied into the app log; they still show in chat.
 try(ac, 'onChatMessage', function(message, senderCarIndex)
-  if senderCarIndex == -1 then addLog(message) end
+  if senderCarIndex == -1 then
+    message = tostring(message)
+    addLog(message)
+    -- An import or a load takes the server a while: these replies say it's done.
+    if message:match('^Saved ') then refreshList() end
+    if message:match('^Loaded ') or message:match('^Restored ') then refreshSoon() end
+  end
   return false
 end)
 
@@ -315,6 +350,12 @@ local function tabGrid()
   end
   ui.separator()
 
+  -- Booked by number where only one car has it: a driver can be in the grid twice (shared drives).
+  local numbers = {}
+  for _, e in ipairs(r.entries or {}) do
+    if e.number and e.number ~= '' then numbers[e.number] = (numbers[e.number] or 0) + 1 end
+  end
+
   ui.childWindow('grid', vec2(ui.availableSpaceX(), ui.availableSpaceY()), false, function()
     for i, e in ipairs(r.entries or {}) do
       local pos = e.position and ('P' .. e.position) or (e.status or '-')
@@ -326,7 +367,7 @@ local function tabGrid()
           if ui.itemHovered() then ui.setTooltip('Booked by ' .. e.bookedBy) end
         else
           if ui.button('Book##seat' .. i, vec2(48, 0)) then
-            sendCommand('/roster_seat ' .. (e.driver or ''))
+            sendCommand('/roster_seat ' .. (numbers[e.number or ''] == 1 and '#' .. e.number or e.driver or ''))
             refreshSoon()
           end
           if ui.itemHovered() then ui.setTooltip('Race as ' .. (e.driver or '?') .. ' (seat held for your Steam account from the next restart)') end
@@ -337,7 +378,7 @@ local function tabGrid()
       ui.sameLine(bookable and 360 or 300)
       local car = (e.car or '?')
       if e.model then
-        local local_ok = io.dirExists(carsDir .. '/' .. e.model)
+        local local_ok = folderExists(carsDir .. '/' .. e.model)
         ui.textColored(car, local_ok and colors.ok or colors.bad)
         if ui.itemHovered() then
           ui.setTooltip((e.team or '') .. '\nAC car: ' .. e.model .. (e.skin and ('\nLivery: ' .. e.skin) or '') ..
@@ -375,7 +416,7 @@ local function tabContent()
       for i, item in ipairs(missing) do
         ui.text((item.kind == 'track' and 'Track: ' or 'Car: ') .. (item.label or item.folder or '?'))
         ui.sameLine(ui.availableSpaceX() - 70)
-        if ui.button('Open##dl' .. i, vec2(70, 0)) then try(os, 'openURL', item.url) end
+        if ui.button('Open##dl' .. i, vec2(70, 0)) then openLink(item.url) end
         if ui.itemHovered() then ui.setTooltip(item.url) end
         -- Other sites to search (servers with an older plugin send no sources).
         local others = {}
@@ -386,7 +427,7 @@ local function tabContent()
           ui.textDisabled('   also try:')
           for j, s in ipairs(others) do
             ui.sameLine()
-            if ui.button(s.name .. '##src' .. i .. '_' .. j) then try(os, 'openURL', s.url) end
+            if ui.button(s.name .. '##src' .. i .. '_' .. j) then openLink(s.url) end
             if ui.itemHovered() then ui.setTooltip(s.url) end
           end
         end
@@ -430,7 +471,6 @@ local function tabAdmin()
       cmd = cmd .. (state.loadWeather and ' weather' or ' noweather')
       cmd = cmd .. (state.loadStandIns and ' standins' or ' nostandins')
       sendCommand(cmd)
-      refreshSoon()
     end
     if not pct then
       ui.sameLine(); ui.textColored('Distance must be a number', colors.bad)
@@ -449,14 +489,14 @@ local function tabAdmin()
   ui.setNextItemWidth(70); state.f1Year = ui.inputText('Year##f1', state.f1Year)
   ui.sameLine(); ui.setNextItemWidth(60); state.f1Round = ui.inputText('Round (empty = list)##f1', state.f1Round)
   ui.sameLine()
-  if ui.button('Import##f1') then sendCommand(('/roster_f1 %s %s'):format(state.f1Year, state.f1Round)) refreshList() end
+  if ui.button('Import##f1') then sendCommand(('/roster_f1 %s %s'):format(state.f1Year, state.f1Round)) end
 
   ui.text('Import a NASCAR race (2017 on):')
   ui.setNextItemWidth(70); state.nascarYear = ui.inputText('Year##ns', state.nascarYear)
   ui.sameLine(); ui.setNextItemWidth(40); state.nascarSeries = ui.inputText('Series 1-3##ns', state.nascarSeries)
   ui.sameLine(); ui.setNextItemWidth(50); state.nascarRace = ui.inputText('Race # (empty = list)##ns', state.nascarRace)
   ui.sameLine()
-  if ui.button('Import##ns') then sendCommand(('/roster_nascar %s %s %s'):format(state.nascarYear, state.nascarSeries, state.nascarRace)) refreshList() end
+  if ui.button('Import##ns') then sendCommand(('/roster_nascar %s %s %s'):format(state.nascarYear, state.nascarSeries, state.nascarRace)) end
 end
 
 local function tabSettings()
@@ -660,7 +700,7 @@ local function hasSpline() return trackLen() > 100 end
 -- The program can put a Safety Car at the back of the grid of a Historic Roster race. It's Historic Roster's own (see
 -- below): until it's sent out, it's parked in its pit box (no AI input), in every session, or Assetto Corsa would race
 -- it like any other AI car.
-local safetyGuard = { timer = 0, session = -1, startedAt = nil, seenInPits = {}, racing = {}, parked = {}, held = {}, noted = false }
+local safetyGuard = { timer = 0, session = -1, startedAt = nil, parked = {} }
 
 -- Parks it: held where it stands at once (no throttle, so it never pulls away), then, once the session has been
 -- running 5 s and the field has left it behind, put straight into its pit box (physics.setCarPosition to the car's
@@ -675,15 +715,11 @@ local function holdCar(i, on)
   return ok
 end
 
-local function parkSafetyCar(i, c, why)
+local function parkSafetyCar(i, c)
   local p = safetyGuard.parked[i]
   if not p then
     p = { since = clock() }
     safetyGuard.parked[i] = p
-    if not safetyGuard.noted and why then
-      safetyGuard.noted = true
-      try(ac, 'setMessage', 'Historic Roster', 'Safety Car kept in its pit box: ' .. why)
-    end
   end
   local inPits = field(c, 'isInPitlane') or field(c, 'isInPit')
   if not p.moved and not p.driving and not inPits and safetyGuard.startedAt and clock() - safetyGuard.startedAt > 5 then
@@ -694,7 +730,7 @@ local function parkSafetyCar(i, c, why)
       if vec3 then try(physics, 'setCarVelocity', i, vec3(0, 0, 0)) end
     else
       p.driving = true
-      if holdCar(i, false) then safetyGuard.held[i] = nil end
+      holdCar(i, false)
       try(physics, 'setAIPitStopRequest', i, true)
     end
   end
@@ -702,7 +738,7 @@ local function parkSafetyCar(i, c, why)
   try(physics, 'preventAIFromRetiring', i)
   -- Driving to the pits: held once it's in its pit box. Otherwise held from the first moment.
   if p.driving and not field(c, 'isInPit') then return end
-  if holdCar(i, true) then safetyGuard.held[i] = true end
+  holdCar(i, true)
 end
 
 local function guardSafetyCar(dt)
@@ -710,7 +746,6 @@ local function guardSafetyCar(dt)
   if sim.isOnlineRace or sim.isReplayActive then return end
   safetyGuard.timer = safetyGuard.timer + dt
   if safetyGuard.timer < 0.5 then return end
-  local step = safetyGuard.timer
   safetyGuard.timer = 0
   if not raceCars.loaded then loadRaceCars() end
   if next(raceCars.safety) == nil then return end
@@ -719,8 +754,7 @@ local function guardSafetyCar(dt)
   -- this app holds (no AI input) stays held, and is parked again from wherever the restart put it.
   local restart = safetyGuard.startedAt ~= nil and not sim.isSessionStarted
   if sim.currentSessionIndex ~= safetyGuard.session or restart then
-    safetyGuard.session, safetyGuard.startedAt, safetyGuard.seenInPits, safetyGuard.racing, safetyGuard.parked =
-      sim.currentSessionIndex, nil, {}, {}, {}
+    safetyGuard.session, safetyGuard.startedAt, safetyGuard.parked = sim.currentSessionIndex, nil, {}
   end
   if sim.isSessionStarted and not safetyGuard.startedAt then safetyGuard.startedAt = clock() end
 
@@ -740,7 +774,8 @@ end
 --  * from the moment it's deployed every car is held to VSC_KMH; it's put on the racing line 800 m ahead of the
 --    leader (where the camera doesn't see it arrive), and once it's moving it runs at
 --    SC_KMH; every car's top speed is held to the car ahead's (so nobody overtakes), cars further back can close up;
---  * once nothing is stopped on the track and the leader has done 2 laps behind it: "Safety Car in this lap"; it
+--  * once nothing is stopped on the track and the leader has done 2 laps behind it (5 laps at most: a car that can't be
+--    cleared doesn't end the race, nor bring the Safety Car out again): "Safety Car in this lap"; it
 --    heads for the pits, and when the leader crosses the line the race is green again;
 --  * if the Safety Car hasn't got going 10 s after it's put on the track (or the leader is already on it), it goes
 --    back to its pit box and the period runs as a virtual Safety Car instead: every car held to VSC_KMH where it is.
@@ -779,7 +814,7 @@ local function runSafetyCar(dt)
   if not sim.isSessionStarted then
     -- On the grid (or back on it after a restart): no Safety Car.
     if scm.phase ~= 'idle' then scRelease() end
-    scm.phase, scm.stopped = 'idle', {}
+    scm.phase, scm.stopped, scm.dealt = 'idle', {}, {}
     scm.lastEnd, scm.physicalFailed = -1e9, false -- (what happened in the race before doesn't count)
     return
   end
@@ -790,13 +825,15 @@ local function runSafetyCar(dt)
 
   -- Cars stopped out on the track (not the ones retiring into the pits as in real life).
   local onTrack, anywhere = 0, 0
+  scm.dealt = scm.dealt or {} -- cars still stopped when the last Safety Car period ended
   local order = {}
   for i = 0, sim.carsCount - 1 do
     local c = ac.getCar(i)
     if c and isRaceCar(i) and not field(c, 'isInPitlane') and not field(c, 'isRaceFinished') then
       scm.stopped[i] = (c.speedKmh or 0) < 5 and (scm.stopped[i] or 0) + step or 0
-      if scm.stopped[i] > 8 then anywhere = anywhere + 1 end
-      if scm.stopped[i] > 15 and (field(c, 'wheelsOutside') or 0) < 3 then onTrack = onTrack + 1 end
+      if scm.stopped[i] == 0 then scm.dealt[i] = nil end
+      if scm.stopped[i] > 8 and not scm.dealt[i] then anywhere = anywhere + 1 end
+      if scm.stopped[i] > 15 and not scm.dealt[i] and (field(c, 'wheelsOutside') or 0) < 3 then onTrack = onTrack + 1 end
       table.insert(order, { i = i, c = c, run = (c.lapCount or 0) + (c.splinePosition or 0) })
     else
       scm.stopped[i] = 0
@@ -825,7 +862,7 @@ local function runSafetyCar(dt)
     scm.placeTries = scm.placeTries + 1
     local ok, pos = try(ac, 'trackProgressToWorldCoordinate', ((leader.splinePosition or 0) + 800 / len) % 1)
     if ok and pos and (hiddenFromCamera(scIndex, pos) or scm.placeTries > 20) and clearOf(pos, scIndex) then
-      safetyGuard.held[scIndex], safetyGuard.parked[scIndex] = nil, nil
+      safetyGuard.parked[scIndex] = nil
       holdCar(scIndex, false)
       try(physics, 'setAINoInput', scIndex, false) -- (in case an older version held it that way)
       try(physics, 'setAIPitStopRequest', scIndex, false)
@@ -905,7 +942,7 @@ local function runSafetyCar(dt)
 
   -- Laps behind it, and back to green.
   if (leader.lapCount or 0) > scm.leaderLap then scm.laps, scm.leaderLap = scm.laps + 1, leader.lapCount or 0 end
-  if scm.phase == 'lead' and scm.laps >= 2 and onTrack == 0 and anywhere == 0 then
+  if scm.phase == 'lead' and scm.laps >= 2 and (onTrack == 0 or scm.laps >= 5) then
     scm.phase, scm.inLap = 'in', leader.lapCount or 0
     scMessage(scm.virtual and 'VIRTUAL SAFETY CAR' or 'SAFETY CAR', scm.virtual and 'Virtual Safety Car ending.' or 'Safety Car in this lap.')
   elseif scm.phase == 'in' then
@@ -915,6 +952,7 @@ local function runSafetyCar(dt)
       if not scm.virtual then try(physics, 'setAIPitStopRequest', scIndex, true) end
       scm.phase, scm.since, scm.lastEnd = scm.virtual and 'idle' or 'green', now, now
       scm.virtual = false
+      for i, t in pairs(scm.stopped) do if t > 0 then scm.dealt[i] = true end end
       scMessage('GREEN FLAG', 'Racing resumes.')
     end
   end
@@ -985,7 +1023,9 @@ function script.windowMain(dt)
     ui.separator()
     ui.childWindow('log', vec2(ui.availableSpaceX(), 110), true, function()
       for i = math.max(1, #state.log - 60), #state.log do ui.textWrapped(state.log[i]) end
-      if ui.setScrollHereY then ui.setScrollHereY(1) end
+      -- (Only for new lines, so you can scroll up in between.)
+      if state.logGrew and ui.setScrollHereY then ui.setScrollHereY(1) end
+      state.logGrew = false
     end)
   end
 end

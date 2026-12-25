@@ -1,5 +1,3 @@
-using System.Text.Json;
-
 namespace HistoricRosterPlugin;
 
 /// <summary>
@@ -26,7 +24,7 @@ public static class CarChoices
     /// <summary>Use the installed car folder <paramref name="model"/> for this real car (and its season).</summary>
     public static void Set(Workspace ws, Roster roster, RosterEntry entry, string model)
     {
-        var catalog = Load(ws);
+        var catalog = TrackChoices.LoadToChange(ws);
         var (car, team) = MatchOf(entry);
         catalog.Cars.RemoveAll(r => Same(r, roster, entry));
         catalog.Cars.Insert(0, new CarRule
@@ -45,22 +43,12 @@ public static class CarChoices
 
     public static bool Clear(Workspace ws, Roster roster, RosterEntry entry)
     {
-        var catalog = Load(ws);
+        var catalog = TrackChoices.LoadToChange(ws);
         var removed = catalog.Cars.RemoveAll(r => Same(r, roster, entry)) > 0;
         if (removed) AppData.Save(TrackChoices.PathIn(ws), catalog);
         return removed;
     }
 
     public static string? Get(Workspace ws, Roster roster, RosterEntry entry)
-        => Load(ws).Cars.FirstOrDefault(r => Same(r, roster, entry))?.Model;
-
-    private static ContentCatalog Load(Workspace ws)
-    {
-        try
-        {
-            var path = TrackChoices.PathIn(ws);
-            return File.Exists(path) ? JsonSerializer.Deserialize<ContentCatalog>(File.ReadAllText(path), RosterJson.Options) ?? new() : new();
-        }
-        catch { return new(); }
-    }
+        => TrackChoices.Load(ws).Cars.FirstOrDefault(r => Same(r, roster, entry))?.Model;
 }

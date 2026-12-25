@@ -230,29 +230,39 @@ public static class TrackMatcher
     private static bool IsOval(string text) => Regex.IsMatch(text, @"speedway|\boval\b");
     private static bool IsStreet(string text) => Regex.IsMatch(text, @"\bstreet\b|\bstrip\b|\bstadt\b");
 
+    /// <summary>What <see cref="Score"/> needs of an installed track, worked out once: it's compared with every circuit.</summary>
+    private record Installed(TrackInfo Info, HashSet<string> Words, HashSet<string> Named, bool Oval, bool Street, bool OvalName, bool RoadName)
+    {
+        public static Installed From(TrackInfo t)
+        {
+            var text = TextFold.Fold($"{t.Name} {t.City} {t.Folder} {t.Layout}");
+            var name = TextFold.Fold($"{t.Name} {t.Folder}");
+            return new Installed(t, InstalledWords(t), TrackMatcher.Words($"{t.Name} {Regex.Replace(t.Folder, @"^[A-Za-z0-9]{1,4}_", "")}"),
+                IsOval(text), IsStreet(text), IsOval(name), Regex.IsMatch(name, @"\broad\b|grand ?prix|\bgp\b"));
+        }
+    }
+
     /// <summary>
     /// How well an installed track's words match a real circuit's (higher is better), 0 when it isn't that circuit:
     /// most of the real name's words, or the results API's own circuit id ("interlagos"), or nearly all of the mod's
     /// words plus half of the real ones. Ovals never match road or street circuits, and the other way round.
     /// </summary>
-    private static double Score(HashSet<string> real, HashSet<string> key, string realText, bool stockCars, TrackInfo t)
+    private static double Score(HashSet<string> real, HashSet<string> key, bool oval, bool street, bool roadCourse, bool stockCars, Installed t)
     {
-        var installedText = TextFold.Fold($"{t.Name} {t.City} {t.Folder} {t.Layout}");
-        if (IsOval(realText) && IsStreet(installedText)) return 0;
-        if (IsStreet(realText) && IsOval(installedText) && !IsStreet(installedText)) return 0;
-        // A sports-car or F1 circuit isn't an oval mod (Road Atlanta isn't Atlanta Motor Speedway).
-        var nameText = TextFold.Fold($"{t.Name} {t.Folder}");
-        if (!stockCars && !IsOval(realText) && IsOval(nameText)) return 0;
-        // ...and an oval isn't a road circuit mod (Atlanta Motor Speedway isn't Road Atlanta).
-        if (IsOval(realText) && !Regex.IsMatch(realText, @"road course|roval")
-            && Regex.IsMatch(nameText, @"\broad\b|grand ?prix|\bgp\b") && !IsOval(nameText)) return 0;
-
-        var mine = InstalledWords(t);
+        // The words first: nearly every pair ends here.
+        var mine = t.Words;
         var common = real.Where(mine.Contains).ToList();
         if (!common.Any(w => w.Length >= 4)) return 0;
         // The match has to come from the track's own name or folder, not just its town field.
-        var named = Words($"{t.Name} {Regex.Replace(t.Folder, @"^[A-Za-z0-9]{1,4}_", "")}");
-        if (!common.Any(w => w.Length >= 4 && named.Contains(w))) return 0;
+        if (!common.Any(w => w.Length >= 4 && t.Named.Contains(w))) return 0;
+
+        if (oval && t.Street) return 0;
+        if (street && t.Oval && !t.Street) return 0;
+        // A sports-car or F1 circuit isn't an oval mod (Road Atlanta isn't Atlanta Motor Speedway).
+        if (!stockCars && !oval && t.OvalName) return 0;
+        // ...and an oval isn't a road circuit mod (Atlanta Motor Speedway isn't Road Atlanta).
+        if (oval && !roadCourse && t.RoadName && !t.OvalName) return 0;
+
         double Weight(string w) => w.Length >= 5 ? 3 : w.Length == 4 ? 2 : 1;
         var realCover = common.Sum(Weight) / real.Sum(Weight);
         var mineCover = common.Sum(Weight) / Math.Max(1, mine.Sum(Weight));
@@ -285,6 +295,7 @@ public static class TrackMatcher
             .GroupBy(r => (r.Track!.Name, r.Category))
             .Select(g => (Track: g.First().Track!, Category: g.Key.Category))
             .ToList();
+        var installed = lib.Tracks.Select(Installed.From).ToList();
         var rules = new List<TrackRule>();
         foreach (var (track, category) in real)
         {
@@ -294,9 +305,10 @@ public static class TrackMatcher
             words.UnionWith(key);
             if (words.Count == 0) continue;
             var categories = new[] { category };
+            var (oval, street, roadCourse) = (IsOval(realText), IsStreet(realText), Regex.IsMatch(realText, @"road course|roval"));
 
             // Best folder by name match, then the layout that suits the races held there.
-            var scored = lib.Tracks.Select(t => (Info: t, Score: Score(words, key, realText, category == "NASCAR", t)))
+            var scored = installed.Select(t => (t.Info, Score: Score(words, key, oval, street, roadCourse, category == "NASCAR", t)))
                 .Where(x => x.Score > 0).ToList();
             if (scored.Count == 0) continue;
             // A folder with a layout suited to these races beats an equally named one without (an oval for stock cars).

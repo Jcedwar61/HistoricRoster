@@ -14,7 +14,6 @@ namespace HistoricRosterPlugin;
 public static class ChampionshipImporter
 {
     public record ChampSeat(string Name, string Car, string? Skin, string? Nationality);
-    public record ChampRound(string Track);
     public record Champ(string File, string Name, int? Year, List<ChampSeat> Seats, List<string> Rounds, List<string> SlashRounds);
 
     public record Report(string File, string Name, int? Year, string? Category, int SeatRules, int DriversFound, int Seats,
@@ -63,7 +62,7 @@ public static class ChampionshipImporter
             catch { /* companion is optional */ }
         }
 
-        var year = YearIn(name) ?? YearIn(Path.GetFileNameWithoutExtension(file)) ?? YearIn(Path.GetDirectoryName(file));
+        var year = YearIn(name) ?? YearIn(Path.GetFileNameWithoutExtension(file)) ?? YearIn(Path.GetFileName(Path.GetDirectoryName(file)));
         return new Champ(file, name, year, seats, rounds, slash);
     }
 
@@ -211,7 +210,9 @@ public static class ChampionshipImporter
                 if (!seenTracks.Add($"{year}|{circuitKey}")) continue;
                 catalog.Tracks.Add(new TrackRule
                 {
-                    Match = new List<string> { circuitKey },
+                    // (Rules match by part of the name: "nascar-track-14" would also be in "nascar-track-140".)
+                    Match = new List<string> { TrackChoices.MatchKey(race.Track) },
+                    Exclude = ContentResolver.OtherVersions(new[] { TrackChoices.MatchKey(race.Track) }),
                     YearFrom = year,
                     YearTo = year,
                     Category = category,

@@ -19,6 +19,35 @@ public class RaceTests
         Assert.Equal(new[] { RoundState.Real, RoundState.Raced, RoundState.Next }, Seasons.RoundStates(rounds, s).Select(r => r.State));
     }
 
+    [Fact]
+    public void SharedDrive_SharesItsPointsAndPlace()
+    {
+        var shared = new Roster
+        {
+            Id = "r1", Name = "R1", Category = "F1", Series = "S", Year = 1956, Date = "1956-01-01", Track = new RosterTrack { Name = "T" },
+            Entries = new()
+            {
+                new() { Driver = "Musso", Position = 1 }, new() { Driver = "Fangio", Position = 1 },
+                new() { Driver = "Behra", Position = 2 }, new() { Driver = "Hawthorn", Position = 3 },
+            },
+        };
+        var rounds = new List<Roster> { shared, Round(2, year: 1956, order: new[] { "Fangio" }) };
+        var s = new SeasonState { Driver = "Behra", JoinedRosterId = "r2" };
+        var table = Seasons.Standings(rounds, s).ToDictionary(x => x.Driver, x => (x.Points, x.Wins));
+        Assert.Equal((4d, 1), table["Musso"]);
+        Assert.Equal((4d, 1), table["Fangio"]);
+        Assert.Equal((6d, 0), table["Behra"]);
+        Assert.Equal((4d, 0), table["Hawthorn"]);
+        Assert.Equal(2, Seasons.RoundStates(rounds, s)[0].YourPosition);
+    }
+
+    [Fact]
+    public void BothDuelsOfADay_AreRounds()
+    {
+        Roster R(string id, string feed) => new() { Id = id, Name = id, Category = "NASCAR", Series = "Cup", Year = 2024, Date = "2024-02-15", Track = new RosterTrack { Name = "Daytona" }, Source = feed, Entries = new() { new RosterEntry { Driver = "A" } } };
+        Assert.Equal(2, Seasons.Rounds(new[] { R("nascar-2024-duel-1", "https://x/5001"), R("nascar-2024-duel-2", "https://x/5002") }, "NASCAR|Cup|2024").Count);
+    }
+
     [Theory]
     [InlineData("F1", 1955, 8)]
     [InlineData("F1", 1988, 9)]
@@ -68,6 +97,24 @@ public class RaceTests
     [InlineData("calc.exe", false)]
     [InlineData(null, false)]
     public void OnlyWebAddressesAreOpened(string? url, bool web) => Assert.Equal(web, WebLinks.IsWeb(url));
+
+    [Fact]
+    public void WrittenRaces_KeepTheNewestBackupsOnly()
+    {
+        using var t = new TestFolder();
+        t.AddCar("lotus_49", "Lotus 49", "clark");
+        t.Write("assettocorsa/content/tracks/spa/ui/ui_track.json", """{"name":"Spa","pitboxes":"20"}""");
+        var ini = t.Write("cfg/race.ini", "[REMOTE]\nNAME=Me\n");
+        var mine = t.Write("cfg/race.ini.mine.bak");
+        for (var i = 10; i < 40; i++) t.Write($"cfg/race.ini.202501{i % 28 + 1:00}-1200{i}-000.bak", "old");
+        var roster = new Roster { Id = "x", Name = "X", Entries = new() { new() { Driver = "Clark", Car = "Lotus 49" } } };
+        var setup = RaceSetup.Create(new RosterContent(roster, new ResolvedTrack("spa", null, true, false, "", "Spa", 20),
+            new List<ResolvedCar> { new(roster.Entries[0], "lotus_49", "clark", true, false, "", "Lotus 49", "") }), 20, ContentLibrary.Load(t.Content), false);
+        RaceIniWriter.Write(setup, ini);
+        Assert.Equal(21, Directory.GetFiles(Path.GetDirectoryName(ini)!, "*.bak").Length); // 20, and one that isn't the program's
+        Assert.True(File.Exists(mine));
+        Assert.True(File.Exists(RaceIniWriter.LastBackup));
+    }
 
     [Fact]
     public void Saving_IsWhole_AndLeavesNoTemporaryFile()

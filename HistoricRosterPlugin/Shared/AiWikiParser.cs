@@ -98,13 +98,13 @@ public static class AiWikiParser
     /// <summary>The article's wikitables as plain text, one row per line, cells separated by " | ".</summary>
     public static string ResultsText(string html)
     {
-        html = Regex.Replace(html, "<(style|script)[^>]*>.*?</\\1>", "", RegexOptions.Singleline | RegexOptions.IgnoreCase);
+        html = Regex.Replace(html, "<(style|script)[^>]*>.*?</\\1>", "", RegexOptions.Singleline | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         var tables = string.Concat(Regex.Matches(html, "<table[^>]*class=\"[^\"]*wikitable[^\"]*\"[^>]*>.*?</table>",
-            RegexOptions.Singleline | RegexOptions.IgnoreCase).Select(m => m.Value));
+            RegexOptions.Singleline | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant).Select(m => m.Value));
         if (tables.Length == 0) tables = html;
 
-        var s = Regex.Replace(tables, "</t[dh]>", " | ", RegexOptions.IgnoreCase);
-        s = Regex.Replace(s, "</tr>|<br\\s*/?>", "\n", RegexOptions.IgnoreCase);
+        var s = Regex.Replace(tables, "</t[dh]>", " | ", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        s = Regex.Replace(s, "</tr>|<br\\s*/?>", "\n", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         s = Regex.Replace(s, "<[^>]+>", "");
         s = WebUtility.HtmlDecode(s);
         var lines = s.Split('\n')

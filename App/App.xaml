@@ -17,13 +17,9 @@
         <SolidColorBrush x:Key="Accent" Color="{StaticResource AccentColor}"/>
         <SolidColorBrush x:Key="AccentDark" Color="{StaticResource AccentDarkColor}"/>
         <SolidColorBrush x:Key="AccentSoft" Color="#FDEDEC"/>
-        <SolidColorBrush x:Key="Ok" Color="#1B8A4B"/>
-        <SolidColorBrush x:Key="OkSoft" Color="#E5F5EC"/>
         <SolidColorBrush x:Key="Bad" Color="#D7261E"/>
-        <SolidColorBrush x:Key="BadSoft" Color="#FDEDEC"/>
         <SolidColorBrush x:Key="Warn" Color="#A86A0C"/>
         <SolidColorBrush x:Key="WarnSoft" Color="#FDF5E4"/>
-        <SolidColorBrush x:Key="Header" Color="#10131A"/>
         <SolidColorBrush x:Key="HeaderInk" Color="#F3F4F7"/>
         <SolidColorBrush x:Key="HeaderMuted" Color="#9097A6"/>
         <LinearGradientBrush x:Key="HeaderGradient" StartPoint="0,0" EndPoint="1,1">
@@ -77,14 +73,6 @@
             <Setter Property="Foreground" Value="{StaticResource Muted}"/>
             <Setter Property="VerticalAlignment" Value="Center"/>
             <Setter Property="Margin" Value="0,0,10,0"/>
-        </Style>
-
-        <!-- A small rounded tag ("READY", "3 CLASSES" ...). -->
-        <Style x:Key="Pill" TargetType="Border">
-            <Setter Property="CornerRadius" Value="10"/>
-            <Setter Property="Padding" Value="8,2"/>
-            <Setter Property="Background" Value="{StaticResource Subtle}"/>
-            <Setter Property="VerticalAlignment" Value="Center"/>
         </Style>
 
         <!-- ================================================================ Buttons -->
@@ -175,6 +163,11 @@
         </Style>
 
         <!-- ================================================================ Text boxes -->
+        <!-- No dotted frame round a whole page when a button in it gets disabled and the focus moves up. -->
+        <Style TargetType="ScrollViewer">
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+        </Style>
+        <!-- (The Padding reaches PART_ContentHost by itself: as a margin here too, it would count twice.) -->
         <Style TargetType="TextBox">
             <Setter Property="Padding" Value="8,6"/>
             <Setter Property="Foreground" Value="{StaticResource Ink}"/>
@@ -189,7 +182,7 @@
                     <ControlTemplate TargetType="TextBox">
                         <Border x:Name="b" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="8">
-                            <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" Focusable="False"
+                            <ScrollViewer x:Name="PART_ContentHost" Focusable="False"
                                           VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
                                           HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="{TemplateBinding VerticalScrollBarVisibility}"/>
                         </Border>
@@ -207,6 +200,12 @@
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
+            <Style.Triggers>
+                <!-- Longer texts start at the top, not halfway down the box. -->
+                <Trigger Property="TextWrapping" Value="Wrap">
+                    <Setter Property="VerticalContentAlignment" Value="Top"/>
+                </Trigger>
+            </Style.Triggers>
         </Style>
         <Style TargetType="PasswordBox">
             <Setter Property="Padding" Value="8,6"/>
@@ -215,7 +214,7 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="PasswordBox">
                         <Border x:Name="b" Background="{StaticResource Card}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="8">
-                            <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" Focusable="False"/>
+                            <ScrollViewer x:Name="PART_ContentHost" Focusable="False"/>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsKeyboardFocused" Value="True">
@@ -271,7 +270,7 @@
                                               ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
                                               ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}"
                                               ContentStringFormat="{TemplateBinding SelectionBoxItemStringFormat}"/>
-                            <TextBox x:Name="PART_EditableTextBox" Visibility="Collapsed" Margin="1,1,26,1" Padding="9,5"
+                            <TextBox x:Name="PART_EditableTextBox" Visibility="Collapsed" Margin="1,1,26,1" Padding="7,4"
                                      BorderThickness="0" Background="Transparent" VerticalContentAlignment="Center"
                                      IsReadOnly="{TemplateBinding IsReadOnly}"/>
                             <Popup x:Name="PART_Popup" Placement="Bottom" AllowsTransparency="True" Focusable="False"
